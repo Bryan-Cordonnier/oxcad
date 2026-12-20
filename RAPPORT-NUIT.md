@@ -21,3 +21,17 @@
 - La variante complète de cao-04 est gardée dans **ETUDE-ARCHITECTURE-variante-B.md**, marquée « non retenue ». Elle propose des mots-clés en français : **à trancher par Bryan**, la référence suit la règle « code en anglais ».
 - **Pas commité** : la liste blanche a refusé `git add` et `git commit` dans la session cao-04. Les trois fichiers sont prêts mais non commités : annexe B, variante B et ce rapport.
 - Aucune compilation, rien lancé sur la VM. Toutes les recherches sont faites par web, les sources sont citées dans les deux documents.
+
+---
+
+# Rapport de nuit — 20/12 — Maquette web de l'interface (branche `maquette-ui`)
+
+- Branche locale `maquette-ui` créée depuis `main`. Commits locaux seulement, pas de push.
+- **`maquette/`** : `index.html` + `style.css` + 5 scripts (`i18n.js`, `partdoc.js`, `model.js`, `viewer.js`, `app.js`). three.js r147 depuis un CDN.
+- Le texte `.part` est la seule vérité, comme dans l'étude (§2.8) : arbre, panneau, vue 3D et compte rendu sont recalculés depuis le texte. Les modifications du panneau remplacent un seul jeton dans le texte.
+- Petit moteur JS de maquette : évalue l'esquisse, l'extrusion, les congés (exacts en 2D), les trous dans le repère de face, la fusion de morceaux. Il donne les noms stables (`base.side(c)`, `inner_round.face`, `leg_holes.bore[1]`), le volume, la masse, la paroi mini, des erreurs codées (E0507…).
+- Écrans : accueil (nouvelle pièce, projets récents, dossier), modélisation (barre à 5 onglets, arbre, panneau de champs, vue 3D, texte synchronisé, compte rendu, assistant IA), boîte « morceaux séparés à l'export ».
+- FR/EN, thème sombre et clair.
+- `maquette/NOTES.md` : choix d'ergonomie, limites, **10 questions pour Bryan**.
+- **Non vérifié dans un navigateur** (pas de navigateur ni de Node ici, liste blanche). Code relu par moi et par un second agent. À ouvrir par Main : console sans erreur ? vue 3D correcte ?
+- Rien n'a été compilé : pas de Rust dans cette mission, donc pas d'utilisation de la VM.

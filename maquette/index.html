@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Oxcad — maquette de l'interface</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-theme="dark">
+
+<!-- ================================================================ HOME -->
+<div id="home" class="screen">
+  <header class="home-top">
+    <div class="brand"><span class="brand-mark">Ox</span><span class="brand-name">Oxcad</span>
+      <span class="muted small" data-i18n="home.version"></span></div>
+    <span class="spacer"></span>
+    <button class="icon-btn lang-btn" data-action="lang"></button>
+    <button class="icon-btn theme-btn" data-action="theme"></button>
+  </header>
+  <main class="home-main">
+    <section class="home-actions">
+      <h2 data-i18n="home.actions"></h2>
+      <button class="home-big primary" data-action="new-part">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        <span><b data-i18n="home.newPart"></b><small data-i18n="home.newPartSub"></small></span>
+      </button>
+      <button class="home-big" data-action="open-file">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg>
+        <span><b data-i18n="home.open"></b></span>
+      </button>
+      <button class="home-big later" disabled>
+        <svg class="ic" viewBox="0 0 24 24"><path d="m3 8 5-3 5 3v6l-5 3-5-3z"/><path d="m11 13 5-3 5 3v6l-5 3-5-3z"/></svg>
+        <span><b data-i18n="home.newAssembly"></b><small data-i18n="common.later"></small></span>
+      </button>
+    </section>
+    <section class="home-recent">
+      <h2 data-i18n="home.recent"></h2>
+      <p class="muted small" data-i18n="home.recentHint"></p>
+      <div id="recent-list" class="recent-list"></div>
+    </section>
+  </main>
+  <footer class="home-folder">
+    <span data-i18n="home.dir"></span> <code id="home-dir"></code>
+    <button class="btn small" data-action="change-dir" data-i18n="home.changeDir"></button>
+    <button class="btn small" data-action="open-dir" data-i18n="home.openDir"></button>
+  </footer>
+</div>
+
+<!-- ================================================================ PART MODELLING -->
+<div id="work" class="screen hidden">
+  <header class="topbar">
+    <button class="brand small-brand" data-action="go-home" data-i18n-title="top.home"><span class="brand-mark">Ox</span></button>
+    <button class="menu-btn" data-action="menu" data-menu="file" data-i18n="top.file"></button>
+    <span class="tb-sep"></span>
+    <button class="icon-btn" data-action="save" data-i18n-title="top.save">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></svg></button>
+    <button class="icon-btn" id="btn-undo" data-action="undo" data-i18n-title="top.undo">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
+    <button class="icon-btn" id="btn-redo" data-action="redo" data-i18n-title="top.redo">
+      <svg class="ic" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg></button>
+    <span class="tb-sep"></span>
+    <div class="crumbs" id="crumbs"></div>
+    <span class="spacer"></span>
+    <button class="agent-pill" id="agent-pill" data-action="open-agent"></button>
+    <button class="toggle-btn" id="btn-editor" data-action="toggle-editor" data-i18n-title="top.textTip">
+      <svg class="ic" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></svg><span data-i18n="top.text"></span></button>
+    <button class="icon-btn lang-btn" data-action="lang"></button>
+    <button class="icon-btn theme-btn" data-action="theme"></button>
+    <button class="menu-btn mock-btn" data-action="menu" data-menu="mock" data-i18n-title="top.mockTip"><span data-i18n="top.mock"></span> ▾</button>
+  </header>
+
+  <nav class="cmdbar">
+    <div class="cmd-tabs" id="cmd-tabs"></div>
+    <div class="cmd-tools" id="cmd-tools"></div>
+  </nav>
+
+  <main class="work-main">
+    <aside class="pane tree-pane">
+      <div class="pane-head" data-i18n="tree.title"></div>
+      <div id="tree" class="tree"></div>
+    </aside>
+
+    <aside class="pane panel-pane">
+      <div id="panel" class="panel"></div>
+    </aside>
+
+    <section class="viewport" id="viewport">
+      <div class="view-bar">
+        <button class="icon-btn" data-action="view" data-view="iso" data-i18n-title="view.iso">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg></button>
+        <button class="icon-btn" data-action="view" data-view="front" data-i18n-title="view.front">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12"/></svg></button>
+        <button class="icon-btn" data-action="view" data-view="top" data-i18n-title="view.top">
+          <svg class="ic" viewBox="0 0 24 24"><path d="m4 10 8-4 8 4-8 4z"/></svg></button>
+        <button class="icon-btn" data-action="view" data-view="right" data-i18n-title="view.right">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M8 4v12l8 4V8z"/></svg></button>
+        <span class="vb-sep"></span>
+        <button class="icon-btn" data-action="view" data-view="fit" data-i18n-title="view.fit">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+        <button class="icon-btn active" data-action="view" data-view="edges" data-i18n-title="view.edges">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9" stroke-dasharray="2 2"/></svg></button>
+      </div>
+      <div id="view-banner" class="view-banner hidden"></div>
+      <div id="sel-card" class="sel-card hidden"></div>
+      <div id="view-empty" class="view-empty hidden"></div>
+      <div id="view-nogl" class="view-empty hidden"><div class="empty-box"><p data-i18n="view.noGl"></p></div></div>
+    </section>
+
+    <div class="splitter" data-split="editor"></div>
+
+    <section class="pane editor-pane" id="editor-pane">
+      <div class="pane-head">
+        <span data-i18n="editor.title"></span>
+        <span class="spacer"></span>
+        <span class="muted small editor-hint" data-i18n="editor.hint"></span>
+        <button class="icon-btn" data-action="toggle-editor" data-i18n-title="top.textTip">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="code">
+        <div class="code-gutter" id="code-gutter"></div>
+        <div class="code-area">
+          <div class="code-hl" id="code-hl" aria-hidden="true"></div>
+          <textarea id="code-input" spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off"></textarea>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="splitter-h" data-split="bottom"></div>
+
+  <section class="bottom" id="bottom">
+    <div class="bottom-tabs">
+      <button class="bottom-tab" id="tab-report" data-action="bottom-tab" data-tab="report"></button>
+      <button class="bottom-tab" id="tab-agent" data-action="bottom-tab" data-tab="agent"></button>
+      <span class="spacer"></span>
+      <button class="toggle-btn small" id="raw-toggle" data-action="raw-toggle"><span data-i18n="bottom.raw"></span></button>
+      <button class="icon-btn" data-action="bottom-toggle" data-i18n-title="bottom.toggle">
+        <svg class="ic" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+    </div>
+    <div class="bottom-body" id="bottom-body"></div>
+  </section>
+
+  <footer class="statusbar" id="statusbar"></footer>
+</div>
+
+<div id="drop-menu" class="drop-menu hidden"></div>
+<div id="ctx-menu" class="drop-menu ctx-menu hidden"></div>
+<div id="modal-root" class="modal-root hidden"></div>
+<div id="toasts" class="toasts"></div>
+<div id="hover-tip" class="hover-tip hidden"></div>
+
+<!-- three.js r147 (last release with the UMD build/three.min.js) -->
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script>window.THREE || document.write('<script src="https://unpkg.com/three@0.147.0/build/three.min.js"><\/script>');</script>
+<script src="i18n.js"></script>
+<script src="partdoc.js"></script>
+<script src="model.js"></script>
+<script src="viewer.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
