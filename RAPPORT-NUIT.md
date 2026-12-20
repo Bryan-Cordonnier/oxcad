@@ -5,3 +5,19 @@
 - **ETUDE-ARCHITECTURE.md rédigée** : langages existants, premier jet du langage (3 exemples), noms stables, briques Rust, découpage en crates, plan en sessions d'agent, 9 décisions pour Bryan.
 - Aucune compilation (mission sans code). Rien n'a été lancé sur la VM ; la version d'OCCT disponible sur la VM n'est pas vérifiée.
 - Points non vérifiés listés en annexe de l'étude.
+
+## Suite (session cao-04)
+
+- **Incident** : par manque de coordination, cao-04 a écrit sa propre étude par-dessus le fichier. La version de l'autre session était déjà commitée (2b45833) : **rien n'a été perdu**. Elle a été rétablie à l'identique (vérifié par `git diff --stat` : seulement des ajouts).
+- **Référence = ETUDE-ARCHITECTURE.md** (version commitée), complétée d'une **annexe B** qui corrige et complète l'étude. Points principaux :
+  - cadrum (0.9.3, OCCT 8.0.2) **expose un historique** (`iter_history()`), à tester en une session au début de l'étape noyau ;
+  - Debian 13 stable a **OCCT 7.8.1**, pas 7.9.2 ;
+  - opencascade-rs a publié une **0.3.0 en 08/2026** ;
+  - occt-rs est sous **AGPL + CLA**, à écarter ;
+  - la FSF confirme la compatibilité **LGPL-2.1 / GPL-3** ;
+  - le solveur **ezpz** (Rust, MIT, Zoo) est une option à essayer avant d'écrire le nôtre ;
+  - KCL est en version **3.0** ;
+  - **egui_kittest** permet de tester l'interface sur la VM.
+- La variante complète de cao-04 est gardée dans **ETUDE-ARCHITECTURE-variante-B.md**, marquée « non retenue ». Elle propose des mots-clés en français : **à trancher par Bryan**, la référence suit la règle « code en anglais ».
+- **Pas commité** : la liste blanche a refusé `git add` et `git commit` dans la session cao-04. Les trois fichiers sont prêts mais non commités : annexe B, variante B et ce rapport.
+- Aucune compilation, rien lancé sur la VM. Toutes les recherches sont faites par web, les sources sont citées dans les deux documents.
