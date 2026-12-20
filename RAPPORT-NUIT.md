@@ -35,3 +35,16 @@
 - `maquette/NOTES.md` : choix d'ergonomie, limites, **10 questions pour Bryan**.
 - **Non vérifié dans un navigateur** (pas de navigateur ni de Node ici, liste blanche). Code relu par moi et par un second agent. À ouvrir par Main : console sans erreur ? vue 3D correcte ?
 - Rien n'a été compilé : pas de Rust dans cette mission, donc pas d'utilisation de la VM.
+
+---
+
+# Rapport de nuit — 21/12 — Maquette v2, beaucoup plus simple (branche `maquette-ui`)
+
+- Retour de Bryan : « beaucoup trop complexe, le code ne doit pas être vu ». Le texte reste le format interne, **il n'est plus affiché nulle part**.
+- Retirés : éditeur de texte, bouton Texte, numéros de ligne, « lignes 33 à 36 », compte rendu détaillé, texte brut de l'IA, onglet Assistant IA, noms de champs, références (`base.side(c)`…), expressions, noms internes, codes d'erreur, bouton Enregistrer.
+- Tout en mots : « Congé 1 », « Trous 1 », « Face latérale 3 de Extrusion 1 », « Arête entre les faces latérales 3 et 4 de Extrusion 1 », « Rayon 6 mm · lié au paramètre Rayon intérieur », paramètres en liste « Épaisseur = 4 mm ».
+- Écran : barre d'outils à onglets, arbre et réglages côte à côte, vue 3D, barre d'état fine (« ✓ Pièce reconstruite », « Enregistré », « ● Assistant connecté »). Propriétés de la pièce sur demande (Évaluer, ou clic sur ✓).
+- Décisions appliquées : direct + Ctrl+Z / ✓✗ pour une nouvelle fonction ; trous mesurés depuis le milieu (moteur modifié, trous de l'équerre maintenant symétriques) ; souris milieu + glisser dans le vide ; enregistrement automatique ; choix d'export retenu dans la pièce.
+- `maquette/NOTES.md` réécrit : retiré/simplifié, tableau avant/après, **5 questions pour Bryan**.
+- **Non vérifié par exécution** : la liste blanche refuse `node` (seul `node --version` passe) et il n'y a pas de navigateur. Vérification par relecture (moi + un second agent). J'ai ajouté `maquette/verif/smoke.js` (faux DOM, scénarios, recherche de code visible à l'écran) : **à lancer par Main** : `node maquette/verif/smoke.js maquette fr` puis `en`, et ouvrir `index.html#bracket` (console).
+- Pas de Rust, pas de VM.

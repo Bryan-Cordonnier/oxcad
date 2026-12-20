@@ -1,21 +1,25 @@
-// Oxcad mock-up — user interface logic.
+// Oxcad mock-up v2 — user interface logic.
+//
+// The part text stays the file format and the door for the AI, but it is
+// never shown: every value, face, edge and feature is displayed in plain
+// words ("Congé 1", "Rayon : 6 mm", "Face latérale 3 de Extrusion 1").
 // Code and identifiers in English; every displayed string goes through t()
-// (see i18n.js). The part text is the single source of truth: panels, tree,
-// 3D view and report are all derived from it after each edit.
+// (see i18n.js). After each edit the text is parsed again and the tree,
+// panel, 3D view and status bar are derived from it.
 'use strict';
 
 // ------------------------------------------------------------------ data
 
 const BRACKET_TEXT = `// bracket.part — L bracket, 2 x M5 holes per leg
-part "Bracket" {
+part "Équerre" {
     units: mm
     material: PETG
 
     params {
-        t = 4          // thickness
-        w = 30         // width
-        leg = 50       // leg length (outside)
-        inner_r = 6    // inner fillet radius
+        t = 4          // Épaisseur
+        w = 30         // Largeur
+        leg = 50       // Longueur des ailes
+        inner_r = 6    // Rayon intérieur
     }
 
     // L profile drawn in the side plane (XZ), extruded along Y
@@ -48,11 +52,11 @@ part "Bracket" {
         radius: inner_r + t
     }
 
-    // Two holes in the horizontal leg, positioned in the face frame:
-    // u runs along segment c, v runs across the width (0 = mid-plane)
+    // Two holes per leg, in the face frame:
+    // u along the segment from its middle, v across the width (0 = mid-plane)
     hole leg_holes {
         face: base.side(c)
-        at: [(leg / 2 - 8, -8), (leg / 2 - 8, 8)]
+        at: [(0, -8), (0, 8)]
         size: M5
         fit: clearance
         depth: through
@@ -60,7 +64,7 @@ part "Bracket" {
 
     hole wall_holes {
         face: base.side(d)
-        at: [(leg / 2 - 8, -8), (leg / 2 - 8, 8)]
+        at: [(0, -8), (0, 8)]
         size: M5
         fit: clearance
         depth: through
@@ -89,25 +93,25 @@ function ribBlock(separate) {
     '    profile: rib_profile',
     '    distance: 4',
     '    direction: symmetric',
-    separate ? '    body: new "rib"' : '    body: auto',
+    separate ? '    body: new "Renfort"' : '    body: auto',
     '}',
   ];
 }
 
 const PROJECTS = [
-  { id: 'bracket', name: 'Équerre de fixation', day: 0, time: '21:40', files: [{ name: 'bracket.part', open: true }] },
-  { id: 'enclosure', name: 'Boîtier électronique', day: 1, time: '18:05', files: [{ name: 'box.part' }, { name: 'lid.part' }, { name: 'enclosure.assembly' }] },
-  { id: 'spool', name: 'Support de bobine', date: '2026-12-12', files: [{ name: 'spool_holder.part' }] },
-  { id: 'untitled', name: 'Sans titre', date: '2026-12-03', files: [{ name: 'piece1.part' }] },
+  { id: 'bracket', name: 'Équerre de fixation', day: 0, time: '21:40', files: [{ name: 'Équerre', file: 'bracket.part', open: true }] },
+  { id: 'enclosure', name: 'Boîtier électronique', day: 1, time: '18:05', files: [{ name: 'Boîte', file: 'box.part' }, { name: 'Couvercle', file: 'lid.part' }, { name: 'Boîtier complet', file: 'enclosure.assembly', assembly: true }] },
+  { id: 'spool', name: 'Support de bobine', date: '2026-12-12', files: [{ name: 'Support de bobine', file: 'spool_holder.part' }] },
+  { id: 'untitled', name: 'Sans titre', date: '2026-12-03', files: [{ name: 'Pièce1', file: 'piece1.part' }] },
 ];
 const PROJECTS_DIR = '~/Oxcad/Projets';
 
-// Field blocks: one entry per field of the text block, in the order of the
-// SolidWorks-like dialog. `key` is the exact field name in the text.
+// Fields of each feature kind, grouped like a SolidWorks dialog.
+// `key` is the field name in the text (never displayed); the label is t('field.' + key).
 const SCHEMAS = {
-  sketch: [{ group: 'grp.placement', fields: [{ key: 'plane', type: 'enum', options: ['XY', 'XZ', 'YZ'], def: 'XY' }] }],
+  sketch: [{ group: 'grp.placement', fields: [{ key: 'plane', type: 'plane', def: 'XY' }] }],
   extrude: [
-    { group: 'grp.from', fields: [{ key: 'profile', type: 'ref' }] },
+    { group: 'grp.from', fields: [{ key: 'profile', type: 'sketchref' }] },
     { group: 'grp.direction', fields: [
       { key: 'distance', type: 'length', def: '10' },
       { key: 'direction', type: 'enum', options: ['one_side', 'symmetric', 'two_sides'], def: 'one_side', optional: true },
@@ -115,12 +119,12 @@ const SCHEMAS = {
     { group: 'grp.body', fields: [{ key: 'body', type: 'body', def: 'auto', optional: true }] },
   ],
   cut: [
-    { group: 'grp.from', fields: [{ key: 'profile', type: 'ref' }] },
+    { group: 'grp.from', fields: [{ key: 'profile', type: 'sketchref' }] },
     { group: 'grp.depth', fields: [{ key: 'depth', type: 'depth', def: 'through' }] },
   ],
   revolve: [
-    { group: 'grp.from', fields: [{ key: 'profile', type: 'ref' }] },
-    { group: 'grp.axis', fields: [{ key: 'axis', type: 'text', def: 'Z' }, { key: 'angle', type: 'angle', def: '360 deg' }] },
+    { group: 'grp.from', fields: [{ key: 'profile', type: 'sketchref' }] },
+    { group: 'grp.axis', fields: [{ key: 'axis', type: 'enum', options: ['X', 'Y', 'Z'], def: 'Z' }, { key: 'angle', type: 'angle', def: '360' }] },
     { group: 'grp.body', fields: [{ key: 'body', type: 'body', def: 'auto', optional: true }] },
   ],
   fillet: [
@@ -132,7 +136,7 @@ const SCHEMAS = {
     { group: 'grp.chamfer', fields: [{ key: 'distance', type: 'length', def: '0.5' }] },
   ],
   hole: [
-    { group: 'grp.position', fields: [{ key: 'face', type: 'face' }, { key: 'at', type: 'points', def: '[(10, 0)]' }] },
+    { group: 'grp.position', fields: [{ key: 'face', type: 'face' }, { key: 'at', type: 'points', def: '[(0, 0)]' }] },
     { group: 'grp.holeType', fields: [
       { key: 'size', type: 'enum', options: ['M2', 'M2.5', 'M3', 'M4', 'M5', 'M6', 'M8'], def: 'M3' },
       { key: 'fit', type: 'enum', options: ['clearance', 'tap', 'heat_insert'], def: 'clearance' },
@@ -179,7 +183,7 @@ const TOOLBAR = {
   ],
   evaluate: [
     { id: 'measure', icon: 'measure', act: 'measure' },
-    { id: 'mass', icon: 'mass', act: 'mass' },
+    { id: 'props', icon: 'mass', act: 'props' },
     { sep: true },
     { id: 'printability', icon: 'print', act: 'later' },
     { id: 'section', icon: 'section', act: 'later' },
@@ -214,7 +218,6 @@ const ICONS = {
   params: '<path d="M17 4H7l6 8-6 8h10"/>',
   bodies: '<path d="m3 8 5-3 5 3v6l-5 3-5-3z"/><path d="m11 13 5-3 5 3v6l-5 3-5-3z"/>',
   body: '<path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/>',
-  plane: '<path d="M3 17 8 7h13l-5 10z"/>',
   origin: '<circle cx="12" cy="12" r="2"/><path d="M12 3v6M12 15v6M3 12h6M15 12h6"/>',
   line: '<path d="M5 19 19 5"/><circle cx="5" cy="19" r="1.5"/><circle cx="19" cy="5" r="1.5"/>',
   rect: '<rect x="4" y="6" width="16" height="12"/>',
@@ -222,38 +225,28 @@ const ICONS = {
   arc: '<path d="M4 18a8 8 0 0 1 16 0"/>',
   dim: '<path d="M4 8v8M20 8v8M4 12h16M7 9l-3 3 3 3M17 9l3 3-3 3"/>',
   constraint: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
-  segment: '<path d="M5 19 19 5"/>',
-  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
-  redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',
-  save: '<path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
-  code: '<path d="m8 7-5 5 5 5M16 7l5 5-5 5"/>',
   agent: '<rect x="5" y="7" width="14" height="11" rx="3"/><path d="M12 3v4M9.5 12.5h.01M14.5 12.5h.01"/>',
   warn: '<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/>',
   error: '<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/>',
   ok: '<path d="m5 12 5 5L20 7"/>',
   folder: '<path d="M3 6h6l2 2h10v11H3z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  minus: '<path d="M5 12h14"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
-  fit: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
-  front: '<rect x="6" y="6" width="12" height="12"/>',
-  top: '<path d="m4 10 8-4 8 4-8 4z"/>',
-  right: '<path d="M8 4v12l8 4V8z"/>',
-  edges: '<path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9" stroke-dasharray="2 2"/>',
-  copy: '<rect x="8" y="8" width="12" height="12" rx="1"/><path d="M4 16V4h12"/>',
   target: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>',
   check: '<path d="m5 12 5 5L20 7"/>',
-  home: '<path d="m3 11 9-7 9 7"/><path d="M5 10v10h14V10"/>',
 };
 
 function icon(name, cls) {
   return `<svg class="ic ${cls || ''}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ICONS.part}</svg>`;
 }
 const KIND_ICON = { sketch: 'sketch', extrude: 'extrude', cut: 'cut', revolve: 'revolve', fillet: 'fillet', chamfer: 'chamfer', hole: 'hole', combine: 'union', shell: 'shell', pattern: 'pattern' };
+const COMBINE_BASE = { union: 'merge', subtract: 'carve', intersect: 'common' };
 
 // ------------------------------------------------------------------ state
 
@@ -263,33 +256,28 @@ const S = {
   screen: 'home',
   projectName: '',
   fileName: 'bracket.part',
-  text: '',
+  text: '',          // the part text: file format, never displayed
   doc: null,
   model: null,
   lastGood: null,
-  revision: 14,
-  savedRevision: 14,
   history: [],
   future: [],
   tab: 'features',
-  selectedFeature: null,
-  panelMode: 'none', // none | feature | create | measure | mass
+  selectedFeature: null, // internal name, or @part / @params / @bodies / @body:<name>
+  panelMode: 'none', // none | feature | create | measure | props
   creating: null,
   choice: null,
   activeSel: null, // field key waiting for a click in the 3D view
   pendingEdge: [],
   selectedFaces: [],
-  expanded: new Set(['@bodies', 'profile']),
+  expanded: new Set(['@bodies']),
   renaming: null,
-  showEditor: true,
-  bottomTab: 'report',
-  bottomOpen: true,
-  reportRaw: false,
+  renamingProject: false,
+  openProject: null,
   agentConnected: true,
-  agentLog: [],
   proposal: null,
-  flash: new Set(),
   viewerReady: false,
+  viewerInit: false,
 };
 
 // ------------------------------------------------------------------ helpers
@@ -314,14 +302,22 @@ function fmt(v, digits) {
 function fmtFixed(v, digits) {
   return Number(v).toLocaleString(S.lang === 'fr' ? 'fr-FR' : 'en-GB', { maximumFractionDigits: digits, minimumFractionDigits: digits });
 }
+// Number shown inside an input: local decimal sign, no thousands separator.
+function fmtIn(v) {
+  return Number(v).toLocaleString(S.lang === 'fr' ? 'fr-FR' : 'en-GB', { maximumFractionDigits: 4, useGrouping: false });
+}
+// Number written back into the text: dot decimal, no float noise.
+function numText(v) {
+  return String(Math.round(Number(v) * 10000) / 10000);
+}
+// Number typed by the user: "6", "0,6", "-8". Returns null if not a number.
+function parseUserNumber(s) {
+  const v = String(s || '').replace(/\s/g, '').replace(',', '.');
+  return PartDoc.isPlainNumber(v) ? parseFloat(v) : null;
+}
 
 function slug(name) {
   return name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'piece';
-}
-
-function nowTime() {
-  const d = new Date();
-  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 }
 
 function featureByName(name) {
@@ -333,12 +329,147 @@ function fieldSchema(kind, key) {
   return null;
 }
 
-function kindLabel(f) {
-  if (f.kind === 'combine') {
-    const op = (f.fields.op || 'union').trim();
-    return t('enum.op.' + op);
+function shownModel() {
+  return S.model && S.model.ok ? S.model : S.lastGood;
+}
+function scope() {
+  const m = S.model || S.lastGood;
+  return m ? m.scope : {};
+}
+function evalNum(raw) {
+  try { return PartDoc.evalExpr(raw, scope()); } catch (e) { return null; }
+}
+
+// ------------------------------------------------------------------ plain-word names
+// Everything the user reads about the part goes through these functions:
+// they turn internal names and references into words.
+
+function kindLabel(kind, op) {
+  if (kind === 'combine') return t('enum.op.' + (op || 'union'));
+  return t('kind.' + kind);
+}
+
+// "Congé 1", "Trous 2", or the name the user chose (field `label`).
+function displayName(f) {
+  if (!f) return t('ref.missing');
+  if (f.fields.label) return PartDoc.unquote(f.fields.label);
+  return autoName(f.kind, S.doc.features.filter(x => x.kind === f.kind).indexOf(f) + 1, (f.fields.op || '').trim());
+}
+function autoName(kind, n, op) {
+  return t(kind === 'combine' ? 'auto.combine.' + (op || 'union') : 'auto.' + kind, { n });
+}
+function featName(name) {
+  return displayName(featureByName(name));
+}
+
+function bodyLabel(name) {
+  if (name === 'main') return t('body.main');
+  return name;
+}
+
+function paramByName(name) {
+  return S.doc ? S.doc.params.find(p => p.name === name) : null;
+}
+function paramLabel(p) {
+  if (!p) return t('ref.missing');
+  return p.comment ? p.comment : t('param.unnamed', { n: S.doc.params.indexOf(p) + 1 });
+}
+
+// "inner_r + t" -> "Rayon intérieur + Épaisseur"
+function humanExpr(raw) {
+  const out = [];
+  const re = /([A-Za-z_]\w*)|(\d+(?:\.\d+)?|\.\d+)|(\S)/g;
+  let m;
+  while ((m = re.exec(String(raw)))) {
+    if (m[1]) {
+      if (m[1] === 'mm') continue;
+      const p = paramByName(m[1]);
+      out.push(p ? paramLabel(p) : '?');
+    } else if (m[2]) out.push(fmt(parseFloat(m[2]), 4));
+    else out.push({ '*': '×', '/': '÷', '-': '−' }[m[3]] || m[3]);
   }
-  return t('kind.' + f.kind);
+  return out.join(' ').replace(/\( /g, '(').replace(/ \)/g, ')');
+}
+
+function segmentIndex(solidName, seg) {
+  const ex = featureByName(solidName);
+  const sk = ex ? featureByName((ex.fields.profile || '').trim()) : null;
+  return sk ? sk.segments.findIndex(s => s.name === seg) : -1;
+}
+
+// Face reference -> words. Works on references from the text and on
+// face names of the model (they are the same stable names).
+function refLabel(ref) {
+  const r = String(ref || '').trim();
+  let m;
+  if ((m = /^(\w+)\.side\((\w+)\)$/.exec(r))) {
+    const i = segmentIndex(m[1], m[2]);
+    return i < 0 ? t('ref.missing') : t('face.side', { n: i + 1, feat: featName(m[1]) });
+  }
+  if ((m = /^(\w+)\.(start|end)$/.exec(r))) return t('face.' + m[2], { feat: featName(m[1]) });
+  if ((m = /^(\w+)\.face$/.exec(r))) return t('face.round', { feat: featName(m[1]) });
+  if ((m = /^(\w+)\.bore\[(\d+)\]$/.exec(r))) return t('face.bore', { n: Number(m[2]) + 1, feat: featName(m[1]) });
+  if (featureByName(r)) return featName(r);
+  return t('ref.missing');
+}
+
+function edgesLabel(raw) {
+  const r = String(raw || '').trim();
+  let m;
+  if ((m = /^edge_between\(\s*(\w+)\.side\((\w+)\)\s*,\s*(\w+)\.side\((\w+)\)\s*\)$/.exec(r))) {
+    if (m[1] === m[3]) {
+      const a = segmentIndex(m[1], m[2]) + 1, b = segmentIndex(m[1], m[4]) + 1;
+      if (a > 0 && b > 0) return t('edge.between', { a: Math.min(a, b), b: Math.max(a, b), feat: featName(m[1]) });
+    }
+    return t('edge.betweenFaces', { a: refLabel(m[1] + '.side(' + m[2] + ')'), b: refLabel(m[3] + '.side(' + m[4] + ')') });
+  }
+  const parts = r.split('+').map(s => /^\s*(\w+)\.edges\((start|end)\)\s*$/.exec(s));
+  if (parts.length && parts.every(Boolean)) {
+    const bySolid = {};
+    for (const p of parts) (bySolid[p[1]] = bySolid[p[1]] || new Set()).add(p[2]);
+    return Object.keys(bySolid).map(s => {
+      const w = bySolid[s];
+      return t(w.size === 2 ? 'edge.bothEnds' : 'edge.oneEnd.' + [...w][0], { feat: featName(s) });
+    }).join(' ; ');
+  }
+  return t('ref.missing');
+}
+
+function planeLabel(p) {
+  return t('plane.' + p) === 'plane.' + p ? p : t('plane.' + p);
+}
+
+function faceTypeLabel(f) {
+  if (f.type === 'plane') return t('facetype.plane', { a: fmt(f.area, 0) });
+  if (f.type === 'cyl') return t('facetype.round', { r: fmt(f.radius) });
+  return t('facetype.bore', { d: fmt(f.radius * 2) });
+}
+
+function enumLabel(key, v) {
+  const k = 'enum.' + key + '.' + v;
+  const s = t(k);
+  return s === k ? v : s;
+}
+
+// Error arguments turned into words before the message is translated.
+function humanArgs(a) {
+  const out = Object.assign({}, a);
+  if (a.ref) out.ref = refLabel(a.ref);
+  if (a.face) out.face = refLabel(a.face);
+  if (a.field) out.field = t('field.' + a.field);
+  if (a.name) out.name = bodyLabel(a.name);
+  for (const k of ['r', 'max', 'u', 'v', 'value']) if (a[k] !== undefined && !isNaN(Number(a[k]))) out[k] = fmt(Number(a[k]));
+  return out;
+}
+function errorText(e) {
+  const key = 'err.' + e.code;
+  const s = t(key, humanArgs(e.args || {}));
+  return s === key ? t('err.generic') : s;
+}
+function hintText(e) {
+  const key = 'hint.' + e.code;
+  const s = t(key, humanArgs(e.args || {}));
+  return s === key ? '' : s;
 }
 
 // ------------------------------------------------------------------ text & rebuild
@@ -352,33 +483,25 @@ function setText(next, opts) {
     S.future = [];
   }
   S.text = next;
-  S.revision++;
   S.choice = null;
-  if (o.changed) {
-    S.flash = new Set(o.changed);
-    clearTimeout(setText.flashTimer);
-    setText.flashTimer = setTimeout(() => { S.flash = new Set(); Editor.render(); }, 1600);
-  }
-  if (o.source !== 'editor') Editor.setValue(next, o.changed && o.changed.length ? o.changed[0] : null);
+  S.proposal = null; // a proposal is based on the text it was made for
   rebuild();
-  if (S.agentConnected && !o.silent && o.source !== 'agent') logAgent('notify', t('agent.log.changed', { rev: S.revision }));
 }
 
 function apply(result) {
   if (!result || result.text === S.text) { renderPanel(); return; }
-  setText(result.text, { changed: result.changed });
+  setText(result.text);
 }
 
 function rebuild() {
   S.doc = PartDoc.parse(S.text);
-  S.model = PartModel.build(S.doc, { fileName: S.fileName, revision: S.revision });
+  S.model = PartModel.build(S.doc, { fileName: S.fileName });
   if (S.model.ok) S.lastGood = S.model;
-  // drop selections that no longer exist
   if (S.selectedFeature && S.selectedFeature[0] !== '@' && !featureByName(S.selectedFeature)) {
     S.selectedFeature = null;
     if (S.panelMode === 'feature') S.panelMode = 'none';
   }
-  const shown = S.model.ok ? S.model : S.lastGood;
+  const shown = shownModel();
   if (shown) {
     const names = new Set(shown.faces.map(f => f.name));
     S.selectedFaces = S.selectedFaces.filter(n => names.has(n));
@@ -391,19 +514,18 @@ function renderAll() {
   renderTopbar();
   renderTree();
   renderPanel();
-  renderBottom();
   renderStatus();
   renderSelCard();
-  Editor.render();
 }
 
 function updateViewer() {
+  if (S.screen !== 'work') return;
   const banner = $('#view-banner');
   const empty = $('#view-empty');
-  let shown = S.model && S.model.ok ? S.model : S.lastGood;
+  let shown = shownModel();
   let ghost = [];
   if (S.proposal) {
-    const pm = PartModel.build(PartDoc.parse(S.proposal.text), { fileName: S.fileName, revision: S.revision });
+    const pm = PartModel.build(PartDoc.parse(S.proposal.text), { fileName: S.fileName });
     if (pm.ok) { shown = pm; ghost = S.proposal.features; }
   }
   if (S.viewerReady && shown) {
@@ -411,16 +533,14 @@ function updateViewer() {
     Viewer.setSelection(S.selectedFaces);
     Viewer.setFeatureFaces(featureFaceNames());
   }
-  // banners
   let bannerHtml = '';
   if (S.proposal) {
-    bannerHtml = `<span class="dot ok"></span><span>${esc(t('prop.banner', { title: S.proposal.title }))}</span>
+    bannerHtml = `${icon('agent', 'tiny')}<span>${esc(t('prop.banner', { title: S.proposal.title }))}</span>
       <button class="btn small primary" data-action="prop-accept">${esc(t('prop.accept'))}</button>
-      <button class="btn small" data-action="prop-reject">${esc(t('prop.reject'))}</button>
-      <button class="btn small ghost" data-action="open-agent">${esc(t('prop.seeDiff'))}</button>`;
+      <button class="btn small" data-action="prop-reject">${esc(t('prop.reject'))}</button>`;
   } else if (S.model && !S.model.ok) {
-    bannerHtml = `${icon('error', 'err')}<span>${esc(t('view.stale', { rev: S.lastGood ? S.lastGood.revision : '—' }))}</span>
-      <button class="btn small" data-action="open-report">${esc(t('view.seeErrors'))}</button>`;
+    bannerHtml = `${icon('error', 'err')}<span>${esc(t('view.stale'))}</span>
+      <button class="btn small" data-action="undo">${esc(t('view.undo'))}</button>`;
   }
   banner.innerHTML = bannerHtml;
   banner.classList.toggle('hidden', !bannerHtml);
@@ -431,13 +551,12 @@ function updateViewer() {
     empty.innerHTML = `<div class="empty-box">${icon('sketch', 'big')}<h3>${esc(t('view.emptyTitle'))}</h3><p>${esc(t('view.emptyText'))}</p>
       <button class="btn" data-action="mock-load-bracket">${esc(t('view.loadExample'))}</button></div>`;
   }
-  if (!S.viewerReady) {
-    $('#view-nogl').classList.remove('hidden');
-  }
+  $('#view-nogl').classList.toggle('hidden', S.viewerReady);
 }
 
+// Faces lit in light blue: the ones made by the selected feature.
 function featureFaceNames() {
-  const m = S.model && S.model.ok ? S.model : S.lastGood;
+  const m = shownModel();
   if (!m || !S.selectedFeature) return [];
   const sel = S.selectedFeature;
   if (sel.startsWith('@body:')) {
@@ -447,37 +566,28 @@ function featureFaceNames() {
   const f = featureByName(sel);
   if (!f) return [];
   if (f.kind === 'sketch') {
-    const users = S.doc.features.filter(x => (x.kind === 'extrude' || x.kind === 'cut' || x.kind === 'revolve') && (x.fields.profile || '').trim() === f.name).map(x => x.name);
+    const users = S.doc.features.filter(x => ['extrude', 'cut', 'revolve'].includes(x.kind) && (x.fields.profile || '').trim() === f.name).map(x => x.name);
     return m.faces.filter(fc => users.includes(fc.solid) && fc.name.includes('.side(')).map(fc => fc.name);
   }
   if (f.kind === 'combine') {
     const tools = (f.fields.tools || '').replace(/[[\]]/g, '').split(',').map(s => s.trim());
-    return m.faces.filter(fc => tools.includes(fc.solid)).map(fc => fc.name);
+    return m.faces.filter(fc => tools.includes(fc.body) || tools.includes(fc.solid)).map(fc => fc.name);
   }
   if (f.kind === 'chamfer') return [];
   return m.faces.filter(fc => fc.feature === sel).map(fc => fc.name);
 }
 
-// ------------------------------------------------------------------ history
+// ------------------------------------------------------------------ history (and automatic save)
 
 function undo() {
   if (!S.history.length) { toast(t('toast.nothingToUndo')); return; }
   S.future.push(S.text);
-  const prev = S.history.pop();
-  setText(prev, { history: false, force: true });
+  setText(S.history.pop(), { history: false, force: true });
 }
 function redo() {
   if (!S.future.length) { toast(t('toast.nothingToRedo')); return; }
   S.history.push(S.text);
-  const next = S.future.pop();
-  setText(next, { history: false, force: true });
-}
-
-function save() {
-  S.savedRevision = S.revision;
-  renderTopbar();
-  renderStatus();
-  toast(t('toast.saved', { file: S.fileName }), 'ok');
+  setText(S.future.pop(), { history: false, force: true });
 }
 
 // ------------------------------------------------------------------ screens
@@ -489,41 +599,34 @@ function showScreen(name) {
   if (name === 'work' && !S.viewerInit) {
     S.viewerInit = true;
     S.viewerReady = Viewer.init($('#viewport'), {
-      onHover: onHover,
-      onPick: onPick,
+      onHover,
+      onPick,
       onDoubleClick: face => selectFeature(face.feature),
     });
-    if (!S.viewerReady) $('#view-nogl').classList.remove('hidden');
   }
   if (name === 'home') renderHome();
 }
 
-function openDocument(projectName, fileName, text, revision) {
+function openDocument(projectName, fileName, text) {
   S.projectName = projectName;
   S.fileName = fileName;
   S.text = '';
   S.history = [];
   S.future = [];
-  S.revision = revision - 1;
   S.lastGood = null;
   S.selectedFeature = null;
   S.selectedFaces = [];
   S.panelMode = 'none';
   S.creating = null;
+  S.activeSel = null;
   S.proposal = null;
-  S.agentLog = [];
   showScreen('work');
-  setText(text, { history: false, silent: true });
-  S.savedRevision = S.revision;
-  if (S.agentConnected) {
-    logAgent('read_part', `${fileName} (${t('agent.revision')} ${S.revision})`);
-  }
+  setText(text, { history: false });
   if (S.viewerReady) Viewer.setView('iso');
-  renderAll();
 }
 
 function openBracket() {
-  openDocument('Équerre de fixation', 'bracket.part', BRACKET_TEXT, 14);
+  openDocument('Équerre de fixation', 'bracket.part', BRACKET_TEXT);
 }
 
 function emptyPartText(partName, fileName) {
@@ -546,8 +649,7 @@ function fmtProjectDate(p) {
 }
 
 function renderHome() {
-  const list = $('#recent-list');
-  list.innerHTML = PROJECTS.map(p => `
+  $('#recent-list').innerHTML = PROJECTS.map(p => `
     <div class="recent ${S.openProject === p.id ? 'open' : ''}">
       <button class="recent-row" data-action="toggle-project" data-id="${p.id}">
         ${icon('folder')}
@@ -557,10 +659,9 @@ function renderHome() {
         ${icon('chevron', 'chev')}
       </button>
       <div class="recent-files">
-        ${p.files.map(f => `<button class="recent-file" data-action="open-file-item" data-id="${p.id}" data-file="${esc(f.name)}">
-          ${icon(f.name.endsWith('.assembly') ? 'bodies' : 'file')}<code>${esc(f.name)}</code>
-          <span class="muted">${esc(f.name.endsWith('.assembly') ? t('home.assembly') : t('home.part'))}</span></button>`).join('')}
-        <div class="recent-path muted">${esc(PROJECTS_DIR + '/' + p.name)}</div>
+        ${p.files.map(f => `<button class="recent-file" data-action="open-file-item" data-id="${p.id}" data-file="${esc(f.file)}">
+          ${icon(f.assembly ? 'bodies' : 'part')}<span>${esc(f.name)}</span>
+          <span class="muted">${esc(f.assembly ? t('home.assembly') : t('home.part'))}</span></button>`).join('')}
       </div>
     </div>`).join('');
   $('#home-dir').textContent = PROJECTS_DIR;
@@ -576,7 +677,7 @@ function openNewPartDialog() {
       <div><b>${esc(t('new.createProject'))}</b><input id="np-project" placeholder="${esc(t('new.projectPlaceholder'))}"></div></label>
     <label class="choice"><input type="radio" name="np-where" value="attach">
       <div><b>${esc(t('new.attach'))}</b><select id="np-existing">${existing}</select></div></label>
-    <p class="muted small">${esc(t('new.projectExplain', { dir: PROJECTS_DIR }))}</p>
+    <p class="muted small">${esc(t('new.projectExplain'))}</p>
     <div class="modal-actions">
       <button class="btn ghost" data-action="np-skip">${esc(t('new.skip'))}</button>
       <span class="spacer"></span>
@@ -603,29 +704,22 @@ function createPart(skip) {
   }
   closeModal();
   const fileName = slug(partName) + '.part';
-  openDocument(project, fileName, emptyPartText(partName, fileName), 1);
-  toast(skip ? t('new.createdUntitled', { project }) : t('new.created', { file: fileName, project }), 'ok');
+  openDocument(project, fileName, emptyPartText(partName, fileName));
+  toast(skip ? t('new.createdUntitled', { project }) : t('new.created', { part: partName, project }), 'ok');
 }
 
-// ------------------------------------------------------------------ top bar & status
+// ------------------------------------------------------------------ top bar & status bar
 
 function renderTopbar() {
   if (S.screen !== 'work') return;
-  const dirty = S.revision !== S.savedRevision;
   $('#crumbs').innerHTML = `
     ${S.renamingProject
       ? `<input id="project-rename" class="crumb-input" value="${esc(S.projectName)}">`
       : `<button class="crumb" data-action="rename-project" title="${esc(t('top.renameProject'))}">${icon('folder')}${esc(S.projectName)}</button>`}
     <span class="crumb-sep">›</span>
-    <span class="crumb-file">${icon('file')}<span>${esc(S.fileName)}</span>${dirty ? `<span class="dirty" title="${esc(t('top.unsaved'))}">●</span>` : ''}</span>
-    ${S.doc && S.doc.name ? `<span class="crumb-part muted">« ${esc(S.doc.name)} »</span>` : ''}`;
-  const pill = $('#agent-pill');
-  pill.className = 'agent-pill ' + (S.agentConnected ? 'on' : 'off');
-  pill.innerHTML = `<span class="dot"></span>${esc(S.agentConnected ? t('agent.pillOn') : t('agent.pillOff'))}`;
-  pill.title = S.agentConnected ? t('agent.pillOnTip') : t('agent.pillOffTip');
+    <button class="crumb crumb-part" data-action="tree-select" data-id="@part">${icon('part')}<span>${esc(S.doc && S.doc.name ? S.doc.name : '')}</span></button>`;
   $('#btn-undo').disabled = !S.history.length;
   $('#btn-redo').disabled = !S.future.length;
-  $('#btn-editor').classList.toggle('active', S.showEditor);
   if (S.renamingProject) {
     const inp = $('#project-rename');
     inp.focus();
@@ -636,19 +730,27 @@ function renderTopbar() {
 function renderStatus() {
   if (S.screen !== 'work') return;
   const m = S.model;
-  const dirty = S.revision !== S.savedRevision;
-  let sel = t('status.noSelection');
-  const shown = m && m.ok ? m : S.lastGood;
+  let build = '';
+  if (m && m.ok) {
+    build = `<button class="sb-btn ok" data-action="open-props" title="${esc(t('status.rebuiltTip'))}">${icon('check', 'tiny')}${esc(t('status.rebuilt'))}${m.warnings.length ? ` <span class="sb-warn">· ${esc(t('status.warnings', { n: m.warnings.length }))}</span>` : ''}</button>`;
+  } else if (m) {
+    const e = m.errors[0];
+    const where = e && e.feature && e.feature[0] !== '@' ? featName(e.feature) + ' : ' : '';
+    build = `<button class="sb-btn err" data-action="goto-error">${icon('error', 'tiny')}${esc(where + errorText(e))}</button>`;
+  }
+  let sel = '';
+  const shown = shownModel();
   if (S.selectedFaces.length === 1 && shown) {
     const f = shown.faces.find(x => x.name === S.selectedFaces[0]);
-    if (f) sel = `${t('status.selection')} ${f.name} — ${faceTypeLabel(f)}`;
+    if (f) sel = refLabel(f.name);
   } else if (S.selectedFaces.length > 1) sel = t('status.nSelected', { n: S.selectedFaces.length });
-  $('#statusbar').innerHTML = `
-    <span>${esc(S.fileName)} · ${esc(t('status.revision', { rev: S.revision }))} · ${esc(dirty ? t('status.modified') : t('status.saved'))}</span>
-    <span class="sb-sel">${esc(sel)}</span>
+  $('#statusbar').innerHTML = `${build}
+    ${sel ? `<span class="sb-sel">${esc(sel)}</span>` : ''}
     <span class="spacer"></span>
-    <span>${esc((S.doc && S.doc.props.units) || 'mm')} · ${esc((S.doc && S.doc.props.material) || '—')}</span>
-    <span class="muted">${esc(t('status.mouse'))}</span>`;
+    <span class="sb-mouse">${esc(t('status.mouse'))}</span>
+    <span>${esc((S.doc && S.doc.props.material) || '—')}</span>
+    <span title="${esc(t('status.autosavedTip'))}">${esc(t('status.autosaved'))}</span>
+    <span class="agent-ind ${S.agentConnected ? 'on' : 'off'}" title="${esc(t(S.agentConnected ? 'agent.onTip' : 'agent.offTip'))}"><span class="dot"></span>${esc(t(S.agentConnected ? 'agent.on' : 'agent.off'))}</span>`;
 }
 
 // ------------------------------------------------------------------ command bar
@@ -662,7 +764,7 @@ function renderCmdbar() {
     return `<button class="tool ${later ? 'later' : ''}" data-action="tool" data-tool="${b.id}" data-act="${b.act}"
       title="${esc(t('tool.' + b.id + '.tip'))}${later ? ' — ' + esc(t('common.later')) : ''}">
       ${icon(b.icon)}<span>${esc(t('tool.' + b.id))}</span></button>`;
-  }).join('') + `<span class="cmd-hint">${esc(t('tab.' + S.tab + '.hint'))}</span>`;
+  }).join('');
 }
 
 function onTool(btn) {
@@ -671,9 +773,16 @@ function onTool(btn) {
   if (act === 'mock') { toast(t('toast.notInMockup', { tool: t('tool.' + id) })); return; }
   if (act === 'create') startCreate(id);
   else if (act === 'combine') startCreate('combine', { op: id });
-  else if (act === 'measure') { S.panelMode = 'measure'; S.creating = null; S.activeSel = null; renderPanel(); toast(t('measure.toast')); }
-  else if (act === 'mass') { S.panelMode = 'mass'; S.creating = null; S.activeSel = null; renderPanel(); }
+  else if (act === 'measure') { S.panelMode = 'measure'; S.creating = null; S.activeSel = null; renderPanel(); }
+  else if (act === 'props') openProps();
   else if (act === 'export') openExport(id === 'stl' ? 'STL' : '3MF');
+}
+
+function openProps() {
+  S.panelMode = 'props';
+  S.creating = null;
+  S.activeSel = null;
+  renderPanel();
 }
 
 // ------------------------------------------------------------------ tree
@@ -682,80 +791,59 @@ function featureSummary(f) {
   const info = S.model && S.model.info[f.name];
   const d = (info && info.data) || {};
   switch (f.kind) {
-    case 'sketch': return d.plane ? t('sum.sketch', { plane: d.plane, n: d.segments }) : '';
-    case 'extrude': return d.distance != null ? t(d.direction === 'symmetric' ? 'sum.extrudeSym' : 'sum.extrude', { d: fmt(d.distance) }) : '';
-    case 'fillet': return d.radius != null ? `R${fmt(d.radius)}` : '';
-    case 'chamfer': return d.distance != null ? t('sum.chamfer', { d: fmt(d.distance), n: d.edges }) : '';
-    case 'hole': return d.count ? t('sum.hole', { n: d.count, size: d.size, fit: t('fitShort.' + d.fit) }) : '';
-    case 'combine': return d.op ? `${d.tools.join(', ')} → ${d.target}` : '';
-    default: return t('sum.notSimulated');
+    case 'sketch': return d.segments ? t('sum.sketch', { n: d.segments }) : '';
+    case 'extrude': return d.distance != null ? `${fmt(d.distance)} mm` : '';
+    case 'fillet': return d.radius != null ? `R ${fmt(d.radius)}` : '';
+    case 'chamfer': return d.distance != null ? `${fmt(d.distance)} mm` : '';
+    case 'hole': return d.count ? `${d.count} × ${d.size}` : '';
+    default: return '';
   }
-}
-
-function statusIcon(info) {
-  if (!info) return '';
-  if (info.status === 'error') return icon('error', 'st-err');
-  if (info.status === 'warn') return icon('warn', 'st-warn');
-  return '';
-}
-
-function featureError(name) {
-  return S.model ? S.model.errors.find(e => e.feature === name) : null;
 }
 
 function renderTree() {
   if (S.screen !== 'work') return;
   const d = S.doc, m = S.model;
-  const shown = m && m.ok ? m : S.lastGood;
+  const shown = shownModel();
   const bodies = shown ? shown.bodies : [];
   const sel = S.selectedFeature;
   const ownerOfSel = new Set();
   if (shown) for (const n of S.selectedFaces) { const fc = shown.faces.find(x => x.name === n); if (fc) ownerOfSel.add(fc.feature); }
-  const row = (id, ic, label, sub, opts) => {
-    const o = opts || {};
+  const row = (id, ic, label, sub, o) => {
+    o = o || {};
     return `<div class="tree-row ${sel === id ? 'selected' : ''} ${o.cls || ''}" data-action="tree-select" data-id="${esc(id)}" ${o.ctx ? `data-ctx="${esc(id)}"` : ''} style="--lvl:${o.lvl || 0}" title="${esc(o.title || '')}">
       ${o.exp !== undefined ? `<span class="twisty ${o.exp ? 'open' : ''}" data-action="tree-toggle" data-id="${esc(id)}">${icon('chevron')}</span>` : '<span class="twisty none"></span>'}
-      ${icon(ic)}${label}${sub ? `<span class="tree-sub">${sub}</span>` : ''}${o.status || ''}</div>`;
+      ${icon(ic)}${label}${sub ? `<span class="tree-sub">${esc(sub)}</span>` : ''}${o.status || ''}</div>`;
   };
   let html = '';
-  html += row('@part', 'part', `<span class="tree-name">${esc(d && d.name ? d.name : '?')}</span>`, esc((d && d.props.material) || ''), { cls: 'root' });
+  html += row('@part', 'part', `<span class="tree-name">${esc(d && d.name ? d.name : '')}</span>`, (d && d.props.material) || '', { cls: 'root' });
   const bExp = S.expanded.has('@bodies');
   html += row('@bodies', 'bodies', `<span class="tree-label">${esc(t('tree.bodies', { n: bodies.length }))}</span>`, '', { exp: bExp, lvl: 1 });
   if (bExp) for (const b of bodies) {
-    html += row('@body:' + b.name, 'body', `<span class="swatch c${b.color % 4}"></span><span class="tree-name mono">${esc(b.name)}</span>`, `${fmt(b.volume / 1000, 2)} cm³`, { lvl: 2 });
+    html += row('@body:' + b.name, 'body', `<span class="swatch c${b.color % 4}"></span><span class="tree-name">${esc(bodyLabel(b.name))}</span>`, '', { lvl: 2 });
   }
   html += row('@params', 'params', `<span class="tree-label">${esc(t('tree.params', { n: d ? d.params.length : 0 }))}</span>`, '', { lvl: 1 });
   html += `<div class="tree-row static" style="--lvl:1"><span class="twisty none"></span>${icon('origin')}<span class="tree-label muted">${esc(t('tree.origin'))}</span></div>`;
   html += '<div class="tree-sep"></div>';
   for (const f of (d ? d.features : [])) {
     const info = m && m.info[f.name];
-    const err = featureError(f.name);
-    const title = err ? `${err.code} — ${errorText(err)}` : '';
+    const err = m ? m.errors.find(e => e.feature === f.name) : null;
     let label;
-    if (S.renaming === f.name) label = `<input class="tree-rename" id="tree-rename" value="${esc(f.name)}" data-old="${esc(f.name)}">`;
-    else label = `<span class="tree-name mono">${esc(f.name)}</span><span class="tree-kind">${esc(kindLabel(f))}</span>`;
-    const isSketch = f.kind === 'sketch';
-    html += row(f.name, KIND_ICON[f.kind] || 'part', label, esc(featureSummary(f)), {
-      lvl: 1, ctx: true, title, status: statusIcon(info),
-      exp: isSketch ? S.expanded.has(f.name) : undefined,
+    if (S.renaming === f.name) label = `<input class="tree-rename" id="tree-rename" value="${esc(displayName(f))}" data-old="${esc(f.name)}">`;
+    else label = `<span class="tree-name">${esc(displayName(f))}</span>`;
+    const status = info && info.status === 'error' ? icon('error', 'st-err') : info && info.status === 'warn' ? icon('warn', 'st-warn') : '';
+    html += row(f.name, KIND_ICON[f.kind] || 'part', label, f.fields.label ? kindLabel(f.kind, (f.fields.op || '').trim()) : featureSummary(f), {
+      lvl: 1, ctx: true, title: err ? errorText(err) : '', status,
       cls: (ownerOfSel.has(f.name) ? 'owner ' : '') + (info && info.status === 'error' ? 'has-error' : ''),
     });
-    if (isSketch && S.expanded.has(f.name)) {
-      for (const sg of f.segments) {
-        html += `<div class="tree-row seg" data-action="seg-select" data-sketch="${esc(f.name)}" data-seg="${esc(sg.name)}" style="--lvl:2" title="${esc(t('tree.segTip', { seg: sg.name }))}">
-          <span class="twisty none"></span>${icon('segment')}<span class="tree-name mono">${esc(sg.name)}</span><span class="tree-sub">${esc(sg.comment || '')}</span></div>`;
-      }
-    }
   }
   html += `<div class="tree-end">${esc(t('tree.end'))}</div>`;
-  if (d && d.errors.length) html = `<div class="tree-warn">${icon('error')}${esc(t('tree.parseError', { line: d.errors[0].line + 1 }))}</div>` + html;
+  if (d && d.errors.length) html = `<div class="tree-warn">${icon('error')}${esc(t('tree.unreadable'))}</div>` + html;
   $('#tree').innerHTML = html;
   const ren = $('#tree-rename');
   if (ren) { ren.focus(); ren.select(); }
 }
 
-function selectFeature(name, opts) {
-  const o = opts || {};
+function selectFeature(name) {
   S.selectedFeature = name;
   S.panelMode = name ? 'feature' : 'none';
   S.creating = null;
@@ -763,18 +851,8 @@ function selectFeature(name, opts) {
   S.activeSel = null;
   S.pendingEdge = [];
   if (S.viewerReady) Viewer.setFeatureFaces(featureFaceNames());
-  if (!o.fromEditor && name) {
-    const f = featureByName(name);
-    let line = null;
-    if (f) line = PartDoc.blockRange(S.doc, f)[0];
-    else if (name === '@params') line = S.doc.paramsStart;
-    else if (name === '@part') line = S.doc.partStart;
-    if (line !== null && line >= 0) Editor.reveal(line);
-  }
   renderTree();
   renderPanel();
-  renderAgent();
-  Editor.render();
 }
 
 function startRename(name) {
@@ -783,39 +861,41 @@ function startRename(name) {
   renderTree();
 }
 
+// The displayed name is stored in the text as `label: "..."`; the internal
+// name (used by references) never changes.
 function commitRename(input) {
-  const old = input.dataset.old;
+  const f = featureByName(input.dataset.old);
   const next = input.value.trim();
   S.renaming = null;
-  if (!next || next === old) { renderTree(); return; }
-  if (!PartDoc.isValidName(S.doc, next)) { renderTree(); toast(t('rename.invalid', { name: next }), 'err'); return; }
-  const res = PartDoc.renameFeature(S.text, old, next);
-  if (S.selectedFeature === old) S.selectedFeature = next;
-  setText(res.text, { changed: res.changed });
-  toast(t('rename.done', { old, name: next, n: res.changed.length }), 'ok');
+  if (!f || !next || next === displayName(f)) { renderTree(); return; }
+  const auto = autoName(f.kind, S.doc.features.filter(x => x.kind === f.kind).indexOf(f) + 1, (f.fields.op || '').trim());
+  if (next === auto) apply(PartDoc.removeField(S.text, f.name, 'label'));
+  else apply(PartDoc.setField(S.text, f.name, 'label', PartDoc.quoteLabel(next)));
 }
 
 function deleteFeature(name) {
+  const f = featureByName(name);
+  if (!f) return;
+  const label = displayName(f);
   const deps = PartDoc.dependents(S.doc, name);
   if (deps.length) {
-    openModal(`<h2>${esc(t('del.refusedTitle', { name }))}</h2>
-      <p>${esc(t('del.refused', { name }))}</p>
-      <ul class="dep-list">${deps.map(dn => `<li><code>${esc(dn)}</code></li>`).join('')}</ul>
+    openModal(`<h2>${esc(t('del.refusedTitle', { name: label }))}</h2>
+      <p>${esc(t('del.refused', { name: label }))}</p>
+      <ul class="dep-list">${deps.map(dn => `<li>${esc(featName(dn))}</li>`).join('')}</ul>
       <p class="muted small">${esc(t('del.refusedHint'))}</p>
       <div class="modal-actions"><span class="spacer"></span><button class="btn primary" data-action="modal-close">${esc(t('common.ok'))}</button></div>`);
     return;
   }
   const res = PartDoc.removeFeature(S.text, name);
   if (S.selectedFeature === name) { S.selectedFeature = null; S.panelMode = 'none'; }
-  setText(res.text, {});
-  toast(t('del.done', { name }), 'ok');
+  setText(res.text);
+  toast(t('del.done', { name: label }), 'ok');
 }
 
 function showContextMenu(id, x, y) {
   const menu = $('#ctx-menu');
   menu.innerHTML = `
     <button data-action="ctx-edit" data-id="${esc(id)}">${esc(t('ctx.edit'))}</button>
-    <button data-action="ctx-text" data-id="${esc(id)}">${esc(t('ctx.showText'))}</button>
     <button data-action="ctx-rename" data-id="${esc(id)}">${esc(t('ctx.rename'))}<kbd>F2</kbd></button>
     <div class="menu-sep"></div>
     <button data-action="ctx-delete" data-id="${esc(id)}" class="danger">${esc(t('ctx.delete'))}<kbd>${esc(t('key.delete'))}</kbd></button>`;
@@ -824,127 +904,141 @@ function showContextMenu(id, x, y) {
   menu.classList.remove('hidden');
 }
 
-// ------------------------------------------------------------------ panel (fields)
+// ------------------------------------------------------------------ panel: field controls
 
-function errorText(e) {
-  const key = 'err.' + e.code;
-  const tr = t(key, e.args);
-  return tr === key ? e.text : tr;
-}
-function hintText(e) {
-  const key = 'hint.' + e.code;
-  const tr = t(key, e.args);
-  return tr === key ? e.hint : tr;
-}
-
-function lengthHint(value, unit) {
-  const v = (value || '').trim();
-  if (!v || PartDoc.isPlainNumber(v) || !S.model) return '';
-  try {
-    const num = PartDoc.evalExpr(v, S.model.scope);
-    const isParam = PartDoc.isIdentifier(v) && S.doc.params.some(p => p.name === v);
-    return `<div class="field-hint">= ${esc(fmt(num))} ${esc(unit)}${isParam ? ` · ${icon('link', 'tiny')}${esc(t('field.linkedParam', { p: v }))}` : ` · ${esc(t('field.expression'))}`}</div>`;
-  } catch (e) {
-    return `<div class="field-hint err">${esc(t('err.' + (e.code || 'E0201'), e.args || {}))}</div>`;
-  }
+// Small line under a number: where the value comes from, in words.
+function valueSource(raw) {
+  const v = String(raw || '').trim();
+  if (!v || PartDoc.isPlainNumber(v)) return '';
+  if (evalNum(v) === null) return `<div class="field-hint err">${esc(t('field.badValue'))}</div>`;
+  const p = PartDoc.isIdentifier(v) ? paramByName(v) : null;
+  if (p) return `<div class="field-hint link">${icon('link', 'tiny')}${esc(t('field.linked', { p: paramLabel(p) }))}</div>`;
+  return `<div class="field-hint link">${icon('link', 'tiny')}${esc(t('field.computed', { expr: humanExpr(v) }))}</div>`;
 }
 
-function fieldControl(schema, value, ctx) {
+function shownValue(raw) {
+  if (raw == null || String(raw).trim() === '') return '';
+  const n = evalNum(raw);
+  return n === null ? '' : fmtIn(n);
+}
+
+function fieldControl(schema, raw, ctx) {
   const k = schema.key;
   const dk = `field:${k}`;
-  const v = value == null ? '' : value;
+  const v = raw == null ? '' : String(raw).trim();
   const opt = (val, label, cur) => `<option value="${esc(val)}" ${val === cur ? 'selected' : ''}>${esc(label)}</option>`;
+  const shown = shownModel();
   switch (schema.type) {
     case 'enum': {
       const cur = v || schema.def || '';
-      let opts = schema.options.map(o => opt(o, t('enum.' + k + '.' + o) === 'enum.' + k + '.' + o ? o : t('enum.' + k + '.' + o), cur)).join('');
-      if (cur && !schema.options.includes(cur)) opts += opt(cur, cur, cur);
+      let opts = schema.options.map(o => opt(o, enumLabel(k, o), cur)).join('');
+      if (cur && !schema.options.includes(cur)) opts += opt(cur, t('field.other'), cur);
       return `<select data-key="${dk}">${opts}</select>`;
     }
-    case 'ref': {
-      const sketches = S.doc.features.filter(f => f.kind === 'sketch').map(f => f.name);
-      if (v && !sketches.includes(v)) sketches.push(v);
-      return `<select data-key="${dk}" class="mono">${v ? '' : opt('', '—', '')}${sketches.map(s => opt(s, s, v)).join('')}</select>`;
+    case 'plane': {
+      const cur = v || schema.def;
+      return `<select data-key="${dk}">${['XY', 'XZ', 'YZ'].map(p => opt(p, planeLabel(p), cur)).join('')}</select>`;
+    }
+    case 'sketchref': {
+      const sketches = S.doc.features.filter(f => f.kind === 'sketch');
+      return `<select data-key="${dk}">${v ? '' : opt('', '—', '')}${sketches.map(s => opt(s.name, displayName(s), v)).join('')}</select>`;
     }
     case 'body': {
       const cur = v || 'auto';
-      const shown = S.model && S.model.ok ? S.model : S.lastGood;
       const names = shown ? shown.bodies.map(b => b.name) : [];
       let opts = opt('auto', t('enum.body.auto'), cur);
-      if (/^new/.test(cur)) opts += opt(cur, t('enum.body.newNamed', { name: (/"([^"]*)"/.exec(cur) || [null, ctx.name])[1] }), cur);
-      for (const n of names) if (!cur.includes('"' + n + '"')) opts += opt(n, t('enum.body.existing', { name: n }), cur);
+      if (/^new/.test(cur)) opts += opt(cur, t('enum.body.newNamed', { name: PartDoc.unquote(cur.replace(/^new\s*/, '')) || ctx.label }), cur);
+      for (const n of names) if (!cur.includes('"' + n + '"')) opts += opt(n, t('enum.body.existing', { name: bodyLabel(n) }), cur);
       opts += opt('__new', t('enum.body.new'), cur);
       return `<select data-key="${dk}">${opts}</select>`;
     }
     case 'bodyref': {
-      const shown = S.model && S.model.ok ? S.model : S.lastGood;
       const names = shown ? shown.bodies.map(b => b.name) : [];
-      if (v && !names.includes(v)) names.push(v);
-      return `<select data-key="${dk}" class="mono">${v ? '' : opt('', '—', '')}${names.map(n => opt(n, n, v)).join('')}</select>`;
+      return `<select data-key="${dk}">${v ? '' : opt('', '—', '')}${names.map(n => opt(n, bodyLabel(n), v)).join('')}</select>`;
+    }
+    case 'bodylist': {
+      const target = ctx.values.target ? ctx.values.target.trim() : '';
+      const chosen = v.replace(/[[\]]/g, '').split(',').map(s => s.trim()).filter(Boolean);
+      const names = (shown ? shown.bodies.map(b => b.name) : []).filter(n => n !== target);
+      if (!names.length) return `<span class="muted small">${esc(t('bodies.noOther'))}</span>`;
+      return `<div class="chk-list">${names.map(n => `<label class="chk"><input type="checkbox" data-key="tools:${esc(n)}" ${chosen.includes(n) ? 'checked' : ''}>${esc(bodyLabel(n))}</label>`).join('')}</div>`;
     }
     case 'depth': {
       const special = ['through', 'through_next'];
       const isSpecial = !v || special.includes(v);
       const cur = isSpecial ? (v || schema.def) : '__value';
-      const sel = `<select data-key="${dk}" data-depth="1">${special.map(s => opt(s, t('enum.depth.' + s), cur)).join('')}${opt('__value', t('enum.depth.value'), cur)}</select>`;
-      return isSpecial ? sel : `${sel}<input data-key="${dk}" class="num" value="${esc(v)}"><span class="unit">mm</span>`;
+      const sel = `<select data-key="depthmode:${k}">${special.map(s => opt(s, t('enum.depth.' + s), cur)).join('')}${opt('__value', t('enum.depth.value'), cur)}</select>`;
+      return isSpecial ? sel : `${sel}<input data-key="${dk}" data-type="length" class="num short" value="${esc(shownValue(v))}"><span class="unit">mm</span>`;
     }
     case 'face':
     case 'edges': {
       const active = S.activeSel === k;
-      return `<div class="selbox ${active ? 'active' : ''}">
-        <input data-key="${dk}" class="mono" value="${esc(v)}" placeholder="${esc(t(k === 'face' ? 'sel.placeholderFace' : 'sel.placeholderEdges'))}">
-        <button class="icon-btn" data-action="activate-sel" data-key="${k}" title="${esc(t('sel.pickInView'))}">${icon('target')}</button></div>`;
+      const text = v ? (k === 'face' ? refLabel(v) : edgesLabel(v)) : t(k === 'face' ? 'sel.placeholderFace' : 'sel.placeholderEdges');
+      return `<button class="selbox ${active ? 'active' : ''} ${v ? '' : 'empty'}" data-action="activate-sel" data-key="${k}" title="${esc(t('sel.pickInView'))}">
+        ${icon('target')}<span>${esc(text)}</span></button>`;
+    }
+    case 'points': {
+      let pts;
+      try { pts = PartDoc.evalPointList(v || '[]', scope()); } catch (e) { pts = null; }
+      if (!pts) return `<div class="field-hint err">${esc(t('field.badValue'))}</div><button class="btn small" data-action="pt-reset">${esc(t('points.reset'))}</button>`;
+      return `<table class="pt-table"><thead><tr><th></th><th>${esc(t('points.along'))}</th><th>${esc(t('points.across'))}</th><th></th></tr></thead><tbody>
+        ${pts.map((p, i) => `<tr><td class="muted">${i + 1}</td>
+          <td><input class="num" data-key="pt:${i}:0" data-type="length" value="${esc(fmtIn(p[0]))}"></td>
+          <td><input class="num" data-key="pt:${i}:1" data-type="length" value="${esc(fmtIn(p[1]))}"></td>
+          <td><button class="icon-btn small-ic" data-action="pt-del" data-i="${i}" title="${esc(t('points.remove'))}">${icon('minus')}</button></td></tr>`).join('')}
+        </tbody></table>
+        <button class="btn small" data-action="pt-add">${icon('plus', 'tiny')}${esc(t('points.add'))}</button>`;
     }
     case 'length':
-      return `<input data-key="${dk}" class="num" value="${esc(v)}" placeholder="${esc(schema.optional ? t('field.optional') : '')}"><span class="unit">mm</span>`;
-    case 'angle':
-      return `<input data-key="${dk}" class="num" value="${esc(v)}"><span class="unit">°</span>`;
+    case 'angle': {
+      const val = S.choice && S.choice.key === k && ctx.mode === 'feature' ? fmtIn(S.choice.val) : shownValue(v);
+      return `<input data-key="${dk}" data-type="length" class="num" value="${esc(val)}" placeholder="${esc(schema.optional ? t('field.auto') : '')}"><span class="unit">${schema.type === 'angle' ? '°' : 'mm'}</span>`;
+    }
     default:
-      return `<input data-key="${dk}" class="mono" value="${esc(v)}" placeholder="${esc(schema.optional ? t('field.optional') : '')}">`;
+      return `<input data-key="${dk}" value="${esc(v)}">`;
   }
 }
 
-function fieldRow(schema, rawValue, ctx) {
+function fieldRow(schema, raw, ctx) {
   const k = schema.key;
-  // while the "parameter or fixed value?" question is open, keep the typed value visible
-  const value = S.choice && S.choice.key === k && ctx.mode === 'feature' ? S.choice.val : rawValue;
   let extra = '';
-  if (schema.type === 'length' || schema.type === 'angle') extra += lengthHint(value, schema.type === 'angle' ? '°' : 'mm');
+  if (schema.type === 'length' || schema.type === 'angle') extra += valueSource(raw);
   if (schema.type === 'face' && S.activeSel === k) extra += `<div class="field-hint active">${esc(t('sel.hintFace'))}</div>`;
   if (schema.type === 'edges' && S.activeSel === k) {
-    extra += `<div class="field-hint active">${esc(S.pendingEdge.length ? t('sel.hintEdges2', { face: S.pendingEdge[0] }) : t('sel.hintEdges'))}</div>`;
+    extra += `<div class="field-hint active">${esc(S.pendingEdge.length ? t('sel.hintEdges2', { face: refLabel(S.pendingEdge[0]) }) : t('sel.hintEdges'))}</div>`;
   }
-  if (k === 'at') extra += `<div class="field-hint">${esc(t('field.atHint'))}</div>`;
+  if (k === 'at') extra += `<div class="field-hint">${esc(t('points.hint'))}</div>`;
   if (ctx.mode === 'feature' && S.model) {
     const f = featureByName(ctx.name);
     const line = f ? f.fieldLines[k] : undefined;
     const err = line !== undefined ? S.model.errors.find(e => e.line === line) : null;
     if (err) extra += `<div class="field-hint err">${icon('error', 'tiny')}${esc(errorText(err))}${hintText(err) ? ' — ' + esc(hintText(err)) : ''}</div>`;
   }
-  // choice box when a number replaces an expression (§2.8.3 of the study)
+  // a number typed over a value linked to a parameter or computed (study §2.8.3)
   if (S.choice && S.choice.key === k && ctx.mode === 'feature') {
     const c = S.choice;
-    const isParam = PartDoc.isIdentifier(c.old) && S.doc.params.some(p => p.name === c.old.trim());
-    if (isParam) {
-      const users = PartDoc.paramUsers(S.doc, c.old.trim()).features.filter(n => n !== ctx.name);
+    const p = PartDoc.isIdentifier(c.old) ? paramByName(c.old.trim()) : null;
+    const label = t('field.' + k);
+    if (p) {
+      const users = PartDoc.paramUsers(S.doc, p.name).features.filter(n => n !== ctx.name).map(featName);
       extra += `<div class="choice-box">
-        <p>${esc(t('choice.linked', { field: t('field.' + k), p: c.old.trim() }))}${users.length ? ' ' + esc(t('choice.alsoUsed', { list: users.join(', ') })) : ''}</p>
+        <p>${esc(t('choice.linked', { field: label, p: paramLabel(p) }))}${users.length ? ' ' + esc(t('choice.alsoUsed', { list: users.join(', ') })) : ''}</p>
         <div class="choice-actions">
-          <button class="btn small primary" data-action="choice-param">${esc(t('choice.setParam', { p: c.old.trim(), v: c.val }))}</button>
-          <button class="btn small" data-action="choice-fixed">${esc(t('choice.fixed', { v: c.val }))}</button>
+          <button class="btn small primary" data-action="choice-param">${esc(t('choice.setParam', { p: paramLabel(p), v: fmt(c.val, 4) }))}</button>
+          <button class="btn small" data-action="choice-fixed">${esc(t('choice.fixed', { v: fmt(c.val, 4) }))}</button>
           <button class="btn small ghost" data-action="choice-cancel">${esc(t('common.cancel'))}</button></div></div>`;
     } else {
       extra += `<div class="choice-box">
-        <p>${esc(t('choice.expr', { field: t('field.' + k), expr: c.old.trim() }))}</p>
+        <p>${esc(t('choice.expr', { field: label, expr: humanExpr(c.old) }))}</p>
         <div class="choice-actions">
-          <button class="btn small primary" data-action="choice-fixed">${esc(t('choice.replace', { v: c.val }))}</button>
+          <button class="btn small primary" data-action="choice-fixed">${esc(t('choice.replace', { v: fmt(c.val, 4) }))}</button>
           <button class="btn small ghost" data-action="choice-cancel">${esc(t('common.cancel'))}</button></div></div>`;
     }
   }
-  return `<div class="field">
-    <div class="field-head"><label>${esc(t('field.' + k))}</label><code class="field-key" title="${esc(t('field.keyTip'))}">${esc(k)}</code></div>
-    <div class="field-input">${fieldControl(schema, value, ctx)}</div>${extra}</div>`;
+  const wide = ['points', 'bodylist', 'face', 'edges'].includes(schema.type);
+  return `<div class="field ${wide ? 'wide' : ''}">
+    <label class="field-label">${esc(t('field.' + k))}</label>
+    <div class="field-input">${fieldControl(schema, raw, ctx)}</div>${extra}</div>`;
 }
 
 function holeInfo(values) {
@@ -952,43 +1046,36 @@ function holeInfo(values) {
   const row = PartModel.HOLE_TABLE[size];
   if (!row || row[fit] === undefined) return '';
   const forced = (values.diameter || '').trim();
-  return `<div class="info-row">${icon('hole', 'tiny')}${esc(forced ? t('hole.forced', { d: forced }) : t('hole.table', { d: fmt(row[fit]), fit: t('fitShort.' + fit) }))}</div>`;
+  return `<div class="info-row">${icon('hole', 'tiny')}${esc(forced ? t('hole.forced', { d: shownValue(forced) }) : t('hole.table', { d: fmt(row[fit]), fit: enumLabel('fit', fit) }))}</div>`;
 }
 
-function codePreview(lines, startLine) {
-  return `<pre class="code-preview">${lines.map((l, i) => `<span class="pl"><span class="pn">${startLine != null ? startLine + i + 1 : '+'}</span>${Editor.highlight(l)}</span>`).join('\n')}</pre>`;
-}
+// ------------------------------------------------------------------ panel: pages
 
 function renderPanel() {
   if (S.screen !== 'work') return;
   const el = $('#panel');
   const active = document.activeElement;
   const focusKey = active && el.contains(active) && active.dataset ? active.dataset.key : null;
-  const caret = focusKey && active.selectionStart != null ? [active.selectionStart, active.selectionEnd] : null;
   let html;
   switch (S.panelMode) {
     case 'feature': html = panelForSelection(); break;
     case 'create': html = panelCreate(); break;
     case 'measure': html = panelMeasure(); break;
-    case 'mass': html = panelMass(); break;
+    case 'props': html = panelProps(); break;
     default: html = panelEmpty();
   }
   el.innerHTML = html;
   if (focusKey) {
     const inp = el.querySelector(`[data-key="${CSS.escape(focusKey)}"]`);
-    if (inp) {
-      inp.focus();
-      if (caret && inp.setSelectionRange && inp.tagName === 'INPUT') {
-        try { inp.setSelectionRange(Math.min(caret[0], inp.value.length), Math.min(caret[1], inp.value.length)); } catch (e) { /* not a text input */ }
-      }
-    }
+    if (inp) inp.focus();
   }
 }
 
-function panelHeader(ic, title, name, extraHtml) {
+function panelHeader(ic, title, sub, extraHtml) {
   return `<div class="panel-head">${icon(ic, 'head-ic')}<div class="panel-title"><div class="panel-kind">${esc(title)}</div>
-    ${name ? `<div class="panel-name mono">${esc(name)}</div>` : ''}</div>${extraHtml || ''}</div>`;
+    ${sub ? `<div class="panel-sub">${esc(sub)}</div>` : ''}</div>${extraHtml || ''}</div>`;
 }
+const closeBtn = () => `<div class="ok-cancel"><button class="icon-btn cancel" data-action="panel-close" title="${esc(t('common.close'))}">${icon('close')}</button></div>`;
 
 function panelEmpty() {
   return `${panelHeader('part', t('panel.title'), '')}
@@ -998,7 +1085,6 @@ function panelEmpty() {
         <li>${esc(t('panel.tip1'))}</li>
         <li>${esc(t('panel.tip2'))}</li>
         <li>${esc(t('panel.tip3'))}</li>
-        <li>${esc(t('panel.tip4'))}</li>
       </ul></div>`;
 }
 
@@ -1010,128 +1096,122 @@ function panelForSelection() {
   const f = featureByName(sel);
   if (!f) return panelEmpty();
   const info = S.model && S.model.info[f.name];
-  const [start, end] = PartDoc.blockRange(S.doc, f);
-  const status = info ? (info.status === 'error' ? `<span class="chip err">${esc(t('status.error'))}</span>` : info.status === 'warn' ? `<span class="chip warn">${esc(t('status.warn'))}</span>` : `<span class="chip ok">${esc(t('status.ok'))}</span>`) : '';
-  let html = panelHeader(KIND_ICON[f.kind] || 'part', kindLabel(f), f.name, status);
+  const chip = info && info.status === 'error' ? `<span class="chip err">${esc(t('chip.error'))}</span>` : info && info.status === 'warn' ? `<span class="chip warn">${esc(t('chip.warn'))}</span>` : '';
+  let html = panelHeader(KIND_ICON[f.kind] || 'part', displayName(f), f.fields.label ? kindLabel(f.kind, (f.fields.op || '').trim()) : '', chip);
   html += `<div class="panel-actions">
     <button class="btn small" data-action="ctx-rename" data-id="${esc(f.name)}">${esc(t('ctx.rename'))}</button>
     <button class="btn small" data-action="ctx-delete" data-id="${esc(f.name)}">${esc(t('ctx.delete'))}</button>
-    <span class="spacer"></span><span class="muted small">${esc(t('panel.live'))}</span></div>`;
+    <span class="spacer"></span><span class="muted small" title="${esc(t('panel.liveTip'))}">${esc(t('panel.live'))}</span></div>`;
   html += '<div class="panel-body">';
+  // errors that do not belong to one field
   const ferr = S.model ? S.model.errors.filter(e => e.feature === f.name && !Object.values(f.fieldLines).includes(e.line)) : [];
-  for (const e of ferr) html += `<div class="err-box">${icon('error', 'tiny')}<b>${esc(e.code)}</b> ${esc(errorText(e))}${hintText(e) ? `<div class="muted">${esc(hintText(e))}</div>` : ''}</div>`;
+  for (const e of ferr) html += `<div class="err-box">${icon('error', 'tiny')}${esc(errorText(e))}${hintText(e) ? `<div>${esc(hintText(e))}</div>` : ''}</div>`;
   if (info && info.status === 'warn') html += `<div class="warn-box">${icon('warn', 'tiny')}${esc(t('panel.notSimulated'))}</div>`;
-  const ctx = { mode: 'feature', name: f.name };
+  const ctx = { mode: 'feature', name: f.name, label: displayName(f), values: f.fields };
   for (const g of SCHEMAS[f.kind] || []) {
     html += `<fieldset class="grp"><legend>${esc(t(g.group))}</legend>`;
     for (const fs of g.fields) html += fieldRow(fs, f.fields[fs.key], ctx);
     if (f.kind === 'hole' && g.group === 'grp.holeType') html += holeInfo(f.fields);
     html += '</fieldset>';
   }
-  if (f.kind === 'sketch') html += sketchSegments(f);
-  html += `<details class="block-text" open><summary>${esc(t('panel.blockText', { a: start + 1, b: end + 1 }))}</summary>
-    ${codePreview(S.doc.lines.slice(start, end + 1), start)}</details>`;
-  html += '</div>';
-  return html;
-}
-
-function sketchSegments(f) {
-  const users = S.doc.features.filter(x => x.kind === 'extrude' && (x.fields.profile || '').trim() === f.name).map(x => x.name);
-  const scope = S.model ? S.model.scope : {};
-  let rows = '';
-  for (const sg of f.segments) {
-    let to = '';
-    try { to = sg.close ? t('sketch.close') : '(' + PartDoc.evalPoint(sg.to, scope).map(v => fmt(v)).join(' ; ') + ')'; } catch (e) { to = '?'; }
-    const faces = users.map(u => `<button class="face-chip mono" data-action="face-select" data-face="${esc(u + '.side(' + sg.name + ')')}">${esc(u + '.side(' + sg.name + ')')}</button>`).join(' ');
-    rows += `<tr><td class="mono b">${esc(sg.name)}</td><td class="mono">${esc(to)}</td><td>${faces}</td></tr>`;
+  if (f.kind === 'sketch') {
+    const d = (info && info.data) || {};
+    html += `<div class="info-row">${icon('sketch', 'tiny')}${esc(t('sketch.info', { n: d.segments || f.segments.length }))}</div>
+      <button class="btn small sketch-edit" data-action="tool" data-tool="sketch" data-act="mock">${esc(t('sketch.edit'))}</button>`;
   }
-  return `<fieldset class="grp"><legend>${esc(t('grp.segments'))}</legend>
-    <table class="seg-table"><thead><tr><th>${esc(t('sketch.seg'))}</th><th>${esc(t('sketch.to'))}</th><th>${esc(t('sketch.face'))}</th></tr></thead><tbody>${rows}</tbody></table>
-    <p class="muted small">${esc(t('sketch.naming'))}</p>
-    <button class="btn small" data-action="tool" data-tool="sketch" data-act="mock">${esc(t('sketch.edit'))}</button></fieldset>`;
+  return html + '</div>';
 }
 
 function panelParams() {
   const d = S.doc;
-  let html = panelHeader('params', t('params.title'), t('params.subtitle'));
-  html += '<div class="panel-body">';
-  html += `<p class="muted small">${esc(t('params.explain'))}</p><table class="param-table"><tbody>`;
+  let html = panelHeader('params', t('params.title'), '');
+  html += `<div class="panel-body"><p class="muted small">${esc(t('params.explain'))}</p><div class="param-list">`;
   for (const p of d.params) {
     const users = PartDoc.paramUsers(d, p.name);
     const val = S.model && S.model.params[p.name] !== undefined ? S.model.params[p.name] : null;
     const err = S.model ? S.model.errors.find(e => e.line === p.line) : null;
-    html += `<tr><td class="mono b">${esc(p.name)}</td>
-      <td><input data-key="param:${esc(p.name)}" class="num" value="${esc(p.expr)}">${!PartDoc.isPlainNumber(p.expr) && val !== null ? `<div class="field-hint">= ${esc(fmt(val))}</div>` : ''}
-      ${err ? `<div class="field-hint err">${esc(errorText(err))}</div>` : ''}</td>
-      <td class="muted small">${esc(p.comment)}</td></tr>
-      <tr class="users"><td></td><td colspan="2">${users.features.concat(users.params).map(u => `<button class="face-chip mono" data-action="tree-select" data-id="${esc(u)}">${esc(u)}</button>`).join(' ') || `<span class="muted small">${esc(t('params.unused'))}</span>`}</td></tr>`;
+    const usedBy = users.features.map(featName).concat(users.params.map(n => paramLabel(paramByName(n))));
+    html += `<div class="param">
+      <div class="param-row">
+        <input class="param-name" data-key="pname:${esc(p.name)}" value="${esc(paramLabel(p))}" title="${esc(t('params.renameTip'))}">
+        <span class="param-eq">=</span>
+        <input class="num param-val" data-key="param:${esc(p.name)}" data-type="length" value="${esc(val === null ? '' : fmtIn(val))}"><span class="unit">mm</span>
+      </div>
+      ${!PartDoc.isPlainNumber(p.expr) && val !== null ? `<div class="field-hint link">${icon('link', 'tiny')}${esc(t('field.computed', { expr: humanExpr(p.expr) }))}</div>` : ''}
+      ${err ? `<div class="field-hint err">${esc(errorText(err))}</div>` : ''}
+      <div class="param-users muted small">${usedBy.length ? esc(t('params.usedBy', { list: usedBy.join(', ') })) : esc(t('params.unused'))}</div>
+    </div>`;
   }
-  html += `</tbody></table><button class="btn small" data-action="add-param">${icon('plus', 'tiny')}${esc(t('params.add'))}</button>`;
-  if (d.paramsStart >= 0) html += `<details class="block-text"><summary>${esc(t('panel.blockText', { a: d.paramsStart + 1, b: d.paramsEnd + 1 }))}</summary>${codePreview(d.lines.slice(d.paramsStart, d.paramsEnd + 1), d.paramsStart)}</details>`;
+  if (!d.params.length) html += `<p class="muted">${esc(t('params.none'))}</p>`;
+  html += `</div><button class="btn small" data-action="add-param">${icon('plus', 'tiny')}${esc(t('params.add'))}</button>`;
   return html + '</div>';
 }
 
 function panelPart() {
   const d = S.doc;
   const mat = (d.props.material || 'PLA').trim();
-  const units = (d.props.units || 'mm').trim();
-  const opt = (v, cur, label) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label || v)}</option>`;
+  const exp = (d.props.export_bodies || 'ask').trim();
+  const opt = (v, cur, label) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
   let html = panelHeader('part', t('part.title'), d.name || '');
   html += `<div class="panel-body"><fieldset class="grp"><legend>${esc(t('grp.part'))}</legend>
-    <div class="field"><div class="field-head"><label>${esc(t('part.name'))}</label><code class="field-key">part "…"</code></div><div class="field-input"><input data-key="partname" value="${esc(d.name || '')}"></div></div>
-    <div class="field"><div class="field-head"><label>${esc(t('part.units'))}</label><code class="field-key">units</code></div><div class="field-input"><select data-key="prop:units">${opt('mm', units, 'mm')}${opt('in', units, t('part.inches'))}</select></div></div>
-    <div class="field"><div class="field-head"><label>${esc(t('part.material'))}</label><code class="field-key">material</code></div><div class="field-input"><select data-key="prop:material">${Object.keys(PartModel.MATERIALS).map(k => opt(k, mat, `${k} (${fmt(PartModel.MATERIALS[k])} g/cm³)`)).join('')}</select></div></div>
+    <div class="field"><label class="field-label">${esc(t('part.name'))}</label><div class="field-input"><input data-key="partname" value="${esc(d.name || '')}"></div></div>
+    <div class="field"><label class="field-label">${esc(t('part.material'))}</label><div class="field-input"><select data-key="prop:material">${Object.keys(PartModel.MATERIALS).map(k => opt(k, mat, `${k} (${fmt(PartModel.MATERIALS[k])} g/cm³)`)).join('')}</select></div></div>
+    <div class="field"><label class="field-label">${esc(t('part.exportBodies'))}</label><div class="field-input"><select data-key="prop:export_bodies">
+      ${opt('ask', exp, t('export.mode.ask'))}${opt('merge', exp, t('export.mode.merge'))}${opt('separate', exp, t('export.mode.separate'))}</select></div>
+      <div class="field-hint">${esc(t('part.exportHint'))}</div></div>
     </fieldset>
     <fieldset class="grp"><legend>${esc(t('grp.file'))}</legend>
-      <div class="kv"><span>${esc(t('part.file'))}</span><code>${esc(S.fileName)}</code></div>
       <div class="kv"><span>${esc(t('part.project'))}</span><span>${esc(S.projectName)}</span></div>
-      <div class="kv"><span>${esc(t('part.folder'))}</span><code class="small">${esc(PROJECTS_DIR + '/' + S.projectName)}</code></div>
-      <div class="kv"><span>${esc(t('part.revision'))}</span><span>${S.revision}</span></div>
-    </fieldset>`;
-  if (d.props.export_bodies) html += `<div class="info-row">${esc(t('part.exportChoice', { v: t('export.mode.' + d.props.export_bodies.trim()) }))}</div>`;
-  return html + '</div>';
+      <div class="kv"><span>${esc(t('part.folder'))}</span><span class="small">${esc(PROJECTS_DIR + '/' + S.projectName)}</span></div>
+      <div class="kv"><span>${esc(t('part.saving'))}</span><span>${esc(t('part.savingAuto'))}</span></div>
+    </fieldset></div>`;
+  return html;
 }
 
 function panelBodies() {
-  const shown = S.model && S.model.ok ? S.model : S.lastGood;
+  const shown = shownModel();
   const bodies = shown ? shown.bodies : [];
   let html = panelHeader('bodies', t('bodies.title'), '');
   html += `<div class="panel-body"><p class="muted small">${esc(t('bodies.explain'))}</p>`;
   for (const b of bodies) {
     html += `<div class="body-card ${S.selectedFeature === '@body:' + b.name ? 'selected' : ''}" data-action="tree-select" data-id="@body:${esc(b.name)}">
-      <span class="swatch c${b.color % 4}"></span><code class="b">${esc(b.name)}</code>
+      <span class="swatch c${b.color % 4}"></span><b>${esc(bodyLabel(b.name))}</b>
       <span class="muted">${esc(fmt(b.volume / 1000, 2))} cm³ · ${esc(fmt(b.mass, 1))} g</span>
-      <div class="muted small">${esc(t('bodies.from', { list: b.solids.join(', ') }))}</div></div>`;
+      <div class="muted small">${esc(t('bodies.from', { list: b.solids.map(featName).join(', ') }))}</div></div>`;
   }
   if (bodies.length > 1) html += `<div class="info-row">${icon('union', 'tiny')}${esc(t('bodies.manyHint'))}</div>`;
   return html + '</div>';
 }
 
-// --- creation of a new feature (OK / Cancel like a SolidWorks PropertyManager)
+// --- new feature: nothing is written before ✓ (like a SolidWorks PropertyManager)
 
 function edgeBetween(a, b) {
   const ma = /^(\w+)\.side\((\w+)\)$/.exec(a), mb = /^(\w+)\.side\((\w+)\)$/.exec(b);
-  if (ma && mb && ma[1] === mb[1]) return `edge_between(${ma[1]}.side(${ma[2]}), ${mb[1]}.side(${mb[2]}))`;
-  return `edge_between(${a}, ${b})`;
+  if (!ma || !mb || ma[1] !== mb[1]) return null;
+  return `edge_between(${ma[1]}.side(${ma[2]}), ${mb[1]}.side(${mb[2]}))`;
 }
 
 function startCreate(kind, preset) {
   if (!S.doc || S.doc.errors.length) { toast(t('create.fixFirst'), 'err'); return; }
+  const shown = shownModel();
+  const bodies = shown ? shown.bodies.map(b => b.name) : [];
+  if (kind === 'combine' && bodies.length < 2) { toast(t('bodies.needTwo'), 'err'); return; }
   const values = {};
   for (const g of SCHEMAS[kind]) for (const f of g.fields) if (f.def !== undefined) values[f.key] = f.def;
   const lastSketch = S.doc.features.slice().reverse().find(f => f.kind === 'sketch');
   if (fieldSchema(kind, 'profile') && lastSketch) values.profile = lastSketch.name;
   const faces = S.selectedFaces;
   if (kind === 'hole' && faces.length === 1 && /\.side\(/.test(faces[0])) values.face = faces[0];
-  if ((kind === 'fillet' || kind === 'chamfer') && faces.length === 2) values.edges = edgeBetween(faces[0], faces[1]);
+  if ((kind === 'fillet' || kind === 'chamfer') && faces.length === 2) {
+    const e = edgeBetween(faces[0], faces[1]);
+    if (e) values.edges = e;
+  }
   if (kind === 'combine') {
     values.op = (preset && preset.op) || 'union';
-    const shown = S.model && S.model.ok ? S.model : S.lastGood;
-    const bodies = shown ? shown.bodies.map(b => b.name) : [];
-    if (bodies.length) values.target = bodies[0];
+    values.target = bodies[0];
     values.tools = '[' + bodies.slice(1).join(', ') + ']';
   }
-  const base = kind === 'combine' ? { union: 'merge', subtract: 'carve', intersect: 'common' }[values.op] : kind;
+  const base = kind === 'combine' ? COMBINE_BASE[values.op] : kind;
   S.creating = { kind, name: PartDoc.uniqueName(S.doc, base), values, error: null };
   S.panelMode = 'create';
   S.selectedFeature = null;
@@ -1142,7 +1222,6 @@ function startCreate(kind, preset) {
   if (S.viewerReady) Viewer.setFeatureFaces([]);
   renderTree();
   renderPanel();
-  Editor.render();
 }
 
 function blockFor(c) {
@@ -1157,52 +1236,61 @@ function blockFor(c) {
   return lines;
 }
 
+function creatingLabel(c) {
+  const op = c.kind === 'combine' ? c.values.op : '';
+  const n = S.doc.features.filter(x => x.kind === c.kind).length + 1;
+  return autoName(c.kind, n, op);
+}
+
 function panelCreate() {
   const c = S.creating;
-  let html = panelHeader(KIND_ICON[c.kind] || 'part', c.kind === 'combine' ? t('enum.op.' + c.values.op) : t('kind.' + c.kind), c.name,
+  let html = panelHeader(KIND_ICON[c.kind] || 'part', creatingLabel(c), t('create.sub'),
     `<div class="ok-cancel"><button class="icon-btn ok" data-action="create-ok" title="${esc(t('create.ok'))}">${icon('check')}</button>
      <button class="icon-btn cancel" data-action="create-cancel" title="${esc(t('create.cancel'))}">${icon('close')}</button></div>`);
   html += `<div class="panel-body"><p class="muted small">${esc(t('create.explain'))}</p>`;
   if (c.error) html += `<div class="err-box">${icon('error', 'tiny')}${esc(c.error)}</div>`;
   if (c.kind === 'combine') html += `<p class="muted small">${esc(t('create.combineExplain.' + c.values.op))}</p>`;
   if (!['fillet', 'chamfer', 'hole', 'combine', 'extrude'].includes(c.kind)) html += `<div class="warn-box">${icon('warn', 'tiny')}${esc(t('create.noGeometry'))}</div>`;
-  const ctx = { mode: 'create', name: c.name };
+  const ctx = { mode: 'create', name: c.name, label: creatingLabel(c), values: c.values };
   for (const g of SCHEMAS[c.kind]) {
     html += `<fieldset class="grp"><legend>${esc(t(g.group))}</legend>`;
     for (const fs of g.fields) html += fieldRow(fs, c.values[fs.key], ctx);
     if (c.kind === 'hole' && g.group === 'grp.holeType') html += holeInfo(c.values);
     html += '</fieldset>';
   }
-  html += `<details class="block-text" open><summary>${esc(t('create.preview'))}</summary>${codePreview(blockFor(c), null)}</details>`;
   return html + '</div>';
 }
 
 function createOk() {
   const c = S.creating;
+  if (!c) return;
   for (const g of SCHEMAS[c.kind]) for (const f of g.fields) {
-    if (!f.optional && !(c.values[f.key] || '').trim()) {
+    const v = (c.values[f.key] || '').trim();
+    if (!f.optional && (!v || (f.type === 'bodylist' && v === '[]'))) {
       c.error = t('create.required', { field: t('field.' + f.key) });
       renderPanel();
       return;
     }
   }
   const res = PartDoc.insertBlock(S.text, blockFor(c));
-  const name = c.name;
+  const name = c.name, label = creatingLabel(c);
   S.creating = null;
   S.activeSel = null;
-  S.panelMode = 'none'; // renderPanel must not read the creation state any more
-  setText(res.text, { changed: res.changed });
+  S.panelMode = 'none';
+  setText(res.text);
   selectFeature(name);
-  toast(t('create.done', { name }), 'ok');
+  toast(t('create.done', { name: label }), 'ok');
 }
 
-// --- measure & mass
-
-function faceTypeLabel(f) {
-  if (f.type === 'plane') return t('face.plane', { a: fmt(f.area, 1) });
-  if (f.type === 'cyl') return t('face.fillet', { r: fmt(f.radius) });
-  return t('face.bore', { d: fmt(f.radius * 2) });
+function cancelCreate() {
+  S.creating = null;
+  S.activeSel = null;
+  S.pendingEdge = [];
+  S.panelMode = S.selectedFeature ? 'feature' : 'none';
+  renderPanel();
 }
+
+// --- measure & part properties (shown only on request)
 
 const vdot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const vsub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -1236,110 +1324,192 @@ function measureFaces(a, b) {
 }
 
 function panelMeasure() {
-  const shown = S.model && S.model.ok ? S.model : S.lastGood;
+  const shown = shownModel();
   const faces = S.selectedFaces.map(n => shown && shown.faces.find(f => f.name === n)).filter(Boolean);
-  let html = panelHeader('measure', t('measure.title'), '', `<div class="ok-cancel"><button class="icon-btn cancel" data-action="panel-close" title="${esc(t('common.close'))}">${icon('close')}</button></div>`);
+  let html = panelHeader('measure', t('measure.title'), '', closeBtn());
   html += `<div class="panel-body"><p class="muted small">${esc(t('measure.explain'))}</p>`;
-  for (const f of faces) {
-    html += `<div class="measure-face"><code class="b">${esc(f.name)}</code><div>${esc(faceTypeLabel(f))}</div>
-      <div class="muted small">${esc(t('measure.area', { a: fmt(f.area, 1) }))}${f.type === 'plane' ? ' · ' + esc(t('measure.normal', { n: f.normal.map(v => fmt(Math.abs(v) < 1e-9 ? 0 : v, 2)).join(' ; ') })) : ''}</div></div>`;
-  }
+  for (const f of faces) html += `<div class="measure-face"><b>${esc(refLabel(f.name))}</b><div class="muted small">${esc(faceTypeLabel(f))}</div></div>`;
   if (faces.length === 2) html += `<div class="measure-result">${esc(measureFaces(faces[0], faces[1]))}</div>`;
   if (!faces.length) html += `<div class="info-row">${esc(t('measure.pick'))}</div>`;
   return html + '</div>';
 }
 
-function panelMass() {
-  const m = S.model && S.model.ok ? S.model : S.lastGood;
-  let html = panelHeader('mass', t('mass.title'), '', `<div class="ok-cancel"><button class="icon-btn cancel" data-action="panel-close" title="${esc(t('common.close'))}">${icon('close')}</button></div>`);
+function panelProps() {
+  const m = shownModel();
+  let html = panelHeader('mass', t('props.title'), S.doc && S.doc.name ? S.doc.name : '', closeBtn());
   html += '<div class="panel-body">';
   if (!m) return html + '</div>';
   const mass = m.bodies.reduce((a, b) => a + b.mass, 0);
-  html += `<div class="kv"><span>${esc(t('mass.material'))}</span><span>${esc(m.material)} · ${esc(fmt(m.density))} g/cm³</span></div>
-    <div class="kv"><span>${esc(t('mass.volume'))}</span><b>${esc(fmt(m.volume / 1000, 2))} cm³</b></div>
-    <div class="kv"><span>${esc(t('mass.mass'))}</span><b>${esc(fmt(mass, 1))} g</b></div>
-    <div class="kv"><span>${esc(t('mass.area'))}</span><span>${esc(fmt(m.area / 100, 1))} cm²</span></div>
-    ${m.bbox ? `<div class="kv"><span>${esc(t('mass.bbox'))}</span><span>${m.bbox.size.map(v => esc(fmtFixed(v, 1))).join(' × ')} mm</span></div>` : ''}
-    <p class="muted small">${esc(t('mass.note'))}</p>`;
+  if (S.model && !S.model.ok) html += `<div class="warn-box">${icon('warn', 'tiny')}${esc(t('props.stale'))}</div>`;
+  html += `<fieldset class="grp"><legend>${esc(t('props.grpMass'))}</legend>
+    <div class="kv"><span>${esc(t('props.material'))}</span><span>${esc(m.material)} · ${esc(fmt(m.density))} g/cm³</span></div>
+    <div class="kv"><span>${esc(t('props.volume'))}</span><b>${esc(fmt(m.volume / 1000, 2))} cm³</b></div>
+    <div class="kv"><span>${esc(t('props.mass'))}</span><b>${esc(fmt(mass, 1))} g</b></div>
+    <div class="kv"><span>${esc(t('props.area'))}</span><span>${esc(fmt(m.area / 100, 1))} cm²</span></div>
+    ${m.bbox ? `<div class="kv"><span>${esc(t('props.bbox'))}</span><span>${m.bbox.size.map(v => esc(fmtFixed(v, 1))).join(' × ')} mm</span></div>` : ''}
+    <p class="muted small">${esc(t('props.massNote'))}</p></fieldset>`;
+  html += `<fieldset class="grp"><legend>${esc(t('props.grpChecks'))}</legend>
+    <div class="check">${icon('ok', 'st-ok')}${esc(t('props.watertight'))}</div>
+    ${m.minWall ? `<div class="check">${m.minWall.value >= PartModel.MIN_WALL ? icon('ok', 'st-ok') : icon('warn', 'st-warn')}${esc(t('props.minWall', { v: fmt(m.minWall.value, 1), min: fmt(PartModel.MIN_WALL, 1) }))}</div>` : ''}
+    <div class="check">${icon('bodies', 'tiny')}${esc(t('props.bodies', { n: m.bodies.length }))}</div>
+    ${m.warnings.map(w => `<div class="check">${icon('warn', 'st-warn')}${esc(t('warn.' + w.code, { feature: w.feature ? featName(w.feature) : '', op: w.args && w.args.op ? enumLabel('op', w.args.op) : '', value: w.args && w.args.value !== undefined ? fmt(Number(w.args.value), 1) : '', min: fmt(PartModel.MIN_WALL, 1) }))}</div>`).join('')}
+    </fieldset>`;
   return html + '</div>';
 }
 
 // --- panel events
 
-function panelValueOf(el) {
-  return el.value;
+// Central write of one field: kept in memory for a new feature, written to
+// the text (live, Ctrl+Z) for an existing one.
+function setFieldValue(key, raw) {
+  if (S.panelMode === 'create' && S.creating) {
+    S.creating.values[key] = raw;
+    S.creating.error = null;
+    renderPanel();
+    return;
+  }
+  const f = featureByName(S.selectedFeature);
+  if (!f) return;
+  if (raw === '') { apply(PartDoc.removeField(S.text, f.name, key)); return; }
+  apply(PartDoc.setField(S.text, f.name, key, raw));
 }
 
-function commitPanelInput(el) {
+function currentValues() {
+  if (S.panelMode === 'create' && S.creating) return S.creating.values;
+  const f = featureByName(S.selectedFeature);
+  return f ? f.fields : {};
+}
+
+// featureOverride: write to this feature instead of the selected one
+// (a number typed just before the selection changed).
+function commitPanelInput(el, featureOverride) {
   const key = el.dataset.key;
   if (!key) return;
-  let val = panelValueOf(el).trim();
+  const val = el.value.trim();
   if (key === 'partname') {
     if (val && val !== S.doc.name) apply(PartDoc.setPartName(S.text, val));
     return;
   }
-  const [kind, name] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
+  const colon = key.indexOf(':');
+  const kind = key.slice(0, colon), name = key.slice(colon + 1);
+  if (kind === 'pname') {
+    const p = paramByName(name);
+    if (p && val && val !== paramLabel(p)) apply(PartDoc.setParamComment(S.text, name, val));
+    else if (!val) renderPanel(); // emptied: show the name again
+    return;
+  }
   if (kind === 'param') {
-    const p = S.doc.params.find(x => x.name === name);
-    if (!p || val === p.expr.trim()) return;
-    if (!val) { renderPanel(); return; }
-    apply(PartDoc.setParam(S.text, name, val));
+    const p = paramByName(name);
+    if (!p) return;
+    const n = parseUserNumber(val);
+    if (n === null) { if (val) toast(t('field.needNumber'), 'err'); renderPanel(); return; }
+    const old = S.model ? S.model.params[name] : undefined;
+    if (old !== undefined && Math.abs(old - n) < 1e-9) return;
+    apply(PartDoc.setParam(S.text, name, numText(n)));
     return;
   }
   if (kind === 'prop') {
+    if (name === 'export_bodies') {
+      if (val === 'ask') apply(PartDoc.removeProp(S.text, name));
+      else if ((S.doc.props[name] || '').trim() !== val) apply(PartDoc.setProp(S.text, name, val));
+      return;
+    }
     if ((S.doc.props[name] || '').trim() !== val) apply(PartDoc.setProp(S.text, name, val));
     return;
   }
-  if (kind !== 'field') return;
-  // depth select: "custom value" shows a number input
-  if (el.dataset.depth && val === '__value') val = '10';
-  if (S.panelMode === 'create') {
-    if (val === '__new') { askBodyName(v => { S.creating.values[name] = v; renderPanel(); }); return; }
-    S.creating.values[name] = val;
-    S.creating.error = null;
-    if (name === 'op') S.creating.name = PartDoc.uniqueName(S.doc, { union: 'merge', subtract: 'carve', intersect: 'common' }[val] || 'combine');
-    renderPanel();
+  if (kind === 'depthmode') {
+    // depth select: "given depth" shows a number input (own key, see fieldControl)
+    setFieldValue(name, val === '__value' ? '10' : val);
     return;
   }
-  const fname = S.selectedFeature;
-  const f = featureByName(fname);
+  if (kind === 'tools') {
+    const list = $$('#panel input[type="checkbox"]').filter(c => c.checked).map(c => c.dataset.key.slice(6));
+    setFieldValue('tools', '[' + list.join(', ') + ']');
+    return;
+  }
+  if (kind === 'pt') {
+    const [i, j] = name.split(':').map(Number);
+    const n = parseUserNumber(val);
+    const values = currentValues();
+    let pts;
+    try { pts = PartDoc.evalPointList(values.at || '[]', scope()); } catch (e) { return; }
+    if (n === null) { toast(t('field.needNumber'), 'err'); renderPanel(); return; }
+    if (!pts[i] || Math.abs(pts[i][j] - n) < 1e-9) return;
+    pts[i][j] = n;
+    setFieldValue('at', pointsText(pts));
+    return;
+  }
+  if (kind !== 'field') return;
+  if (el.tagName === 'SELECT') {
+    if (val === '__new') {
+      askBodyName(v => setFieldValue(name, v));
+      return;
+    }
+    if (S.panelMode === 'create' && S.creating && name === 'op') {
+      S.creating.name = PartDoc.uniqueName(S.doc, COMBINE_BASE[val] || 'combine');
+    }
+    const schema = fieldSchema(S.panelMode === 'create' && S.creating ? S.creating.kind : (featureByName(S.selectedFeature) || {}).kind, name);
+    if (S.panelMode !== 'create' && schema && schema.optional && val === schema.def) {
+      const f = featureByName(S.selectedFeature);
+      if (f && f.fields[name] !== undefined) { setFieldValue(name, ''); return; }
+      if (f) return;
+    }
+    setFieldValue(name, val);
+    return;
+  }
+  // number fields
+  const n = parseUserNumber(val);
+  if (!featureOverride && S.panelMode === 'create' && S.creating) {
+    if (val === '') { setFieldValue(name, ''); return; }
+    if (n === null) { toast(t('field.needNumber'), 'err'); renderPanel(); return; }
+    setFieldValue(name, numText(n));
+    return;
+  }
+  const f = featureByName(featureOverride || S.selectedFeature);
   if (!f) return;
-  if (val === '__new') { askBodyName(v => apply(PartDoc.setField(S.text, fname, name, v))); return; }
-  commitField(f, name, val);
+  commitNumber(f, name, val, n);
 }
 
-function commitField(f, key, val) {
-  const schema = fieldSchema(f.kind, key) || { type: 'text' };
+function commitNumber(f, key, typed, n) {
+  const schema = fieldSchema(f.kind, key) || {};
   const old = f.fields[key];
-  if (old !== undefined && val === old.trim()) return;
-  if (old === undefined && (val === '' || (schema.optional && val === schema.def))) { renderPanel(); return; }
-  if (val === '') {
-    if (schema.optional) apply(PartDoc.removeField(S.text, f.name, key));
+  if (typed === '') {
+    if (schema.optional && old !== undefined) apply(PartDoc.removeField(S.text, f.name, key));
     else renderPanel();
     return;
   }
-  if (old !== undefined && (schema.type === 'length' || schema.type === 'angle') && PartDoc.isPlainNumber(val) && !PartDoc.isPlainNumber(old)) {
-    S.choice = { feature: f.name, key, val, old };
+  if (n === null) { toast(t('field.needNumber'), 'err'); renderPanel(); return; }
+  const oldNum = old !== undefined ? evalNum(old) : null;
+  if (oldNum !== null && Math.abs(oldNum - n) < 1e-9) return;
+  if (old !== undefined && !PartDoc.isPlainNumber(old) && oldNum !== null) {
+    // linked value: never overwritten without asking; the question needs the panel open
+    if (f.name !== S.selectedFeature) { toast(t('field.notApplied', { name: displayName(f) })); return; }
+    S.choice = { feature: f.name, key, val: n, old: old.trim() };
     renderPanel();
     return;
   }
-  apply(PartDoc.setField(S.text, f.name, key, val));
+  apply(PartDoc.setField(S.text, f.name, key, numText(n)));
+}
+
+function pointsText(pts) {
+  return '[' + pts.map(p => `(${numText(p[0])}, ${numText(p[1])})`).join(', ') + ']';
 }
 
 function stepInput(el, dir, e) {
-  const v = el.value.trim();
-  if (!PartDoc.isPlainNumber(v)) return false;
+  const n = parseUserNumber(el.value);
+  if (n === null) return false;
   const step = e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
-  let n = Math.round((parseFloat(v) + dir * step) * 1000) / 1000;
-  if (n < 0 && !/^param:/.test(el.dataset.key)) n = 0;
-  el.value = String(n);
+  let next = Math.round((n + dir * step) * 1000) / 1000;
+  const key = el.dataset.key || '';
+  if (next < 0 && !/^(pt|param):/.test(key)) next = 0;
+  el.value = fmtIn(next);
   commitPanelInput(el);
   return true;
 }
 
 function askBodyName(done) {
   openModal(`<h2>${esc(t('body.newTitle'))}</h2>
-    <label class="mfield"><span>${esc(t('body.newName'))}</span><input id="body-name" value="body2"></label>
+    <label class="mfield"><span>${esc(t('body.newName'))}</span><input id="body-name" value="${esc(t('body.defaultName'))}"></label>
     <p class="muted small">${esc(t('body.newExplain'))}</p>
     <div class="modal-actions"><span class="spacer"></span><button class="btn" data-action="modal-close">${esc(t('common.cancel'))}</button>
     <button class="btn primary" data-action="body-name-ok">${esc(t('common.ok'))}</button></div>`);
@@ -1352,35 +1522,38 @@ function askBodyName(done) {
 function onHover(face, x, y) {
   const tip = $('#hover-tip');
   if (!face) { tip.classList.add('hidden'); return; }
-  tip.innerHTML = `<code>${esc(face.name)}</code><span>${esc(faceTypeLabel(face))}</span>`;
+  tip.innerHTML = `<b>${esc(refLabel(face.name))}</b><span>${esc(faceTypeLabel(face))}</span>`;
   tip.style.left = (x + 14) + 'px';
   tip.style.top = (y + 14) + 'px';
   tip.classList.remove('hidden');
 }
 
 function onPick(face, opts) {
-  // a selection box of the field panel is waiting for a face
+  // a selection box of the panel is waiting for a face
   if (S.activeSel && face) {
     const key = S.activeSel;
-    const kind = S.panelMode === 'create' ? S.creating.kind : (featureByName(S.selectedFeature) || {}).kind;
+    const kind = S.panelMode === 'create' && S.creating ? S.creating.kind : (featureByName(S.selectedFeature) || {}).kind;
     const schema = kind ? fieldSchema(kind, key) : null;
+    const isSide = /\.side\(/.test(face.name);
     if (schema && schema.type === 'face') {
-      setSelectionValue(key, face.name);
+      if (!isSide) { toast(t('sel.needSide'), 'err'); return; }
       S.activeSel = null;
       S.selectedFaces = [face.name];
+      setFieldValue(key, face.name);
     } else if (schema && schema.type === 'edges') {
+      if (!isSide) { toast(t('sel.needSide'), 'err'); return; }
       S.pendingEdge.push(face.name);
       S.selectedFaces = S.pendingEdge.slice();
       if (S.pendingEdge.length === 2) {
-        setSelectionValue(key, edgeBetween(S.pendingEdge[0], S.pendingEdge[1]));
+        const e = edgeBetween(S.pendingEdge[0], S.pendingEdge[1]);
         S.pendingEdge = [];
-        S.activeSel = null;
-      }
+        if (!e) { toast(t('sel.sameFeature'), 'err'); S.selectedFaces = []; renderPanel(); }
+        else { S.activeSel = null; setFieldValue(key, e); }
+      } else renderPanel();
     }
     if (S.viewerReady) Viewer.setSelection(S.selectedFaces);
-    renderPanel();
     renderSelCard();
-    renderAgent();
+    renderStatus();
     return;
   }
   if (!face) S.selectedFaces = [];
@@ -1391,213 +1564,80 @@ function onPick(face, opts) {
     S.selectedFaces = S.selectedFaces.includes(face.name) ? S.selectedFaces.filter(n => n !== face.name) : S.selectedFaces.concat(face.name);
   } else S.selectedFaces = [face.name];
   if (S.viewerReady) Viewer.setSelection(S.selectedFaces);
-  if (S.agentConnected && face) logAgent('notify', t('agent.log.selection', { sel: S.selectedFaces.join(', ') }));
   renderSelCard();
   renderStatus();
   renderTree();
-  renderAgent();
-  Editor.render();
   if (S.panelMode === 'measure') renderPanel();
 }
 
-function setSelectionValue(key, value) {
-  if (S.panelMode === 'create') { S.creating.values[key] = value; S.creating.error = null; return; }
-  const f = featureByName(S.selectedFeature);
-  if (f) apply(PartDoc.setField(S.text, f.name, key, value));
-}
-
 function renderSelCard() {
+  if (S.screen !== 'work') return;
   const card = $('#sel-card');
-  const shown = S.model && S.model.ok ? S.model : S.lastGood;
+  const shown = shownModel();
   const faces = S.selectedFaces.map(n => shown && shown.faces.find(f => f.name === n)).filter(Boolean);
   if (!faces.length) { card.classList.add('hidden'); return; }
   card.innerHTML = `<div class="sel-head"><span>${esc(t('sel.title', { n: faces.length }))}</span>
       <button class="icon-btn" data-action="clear-selection" title="${esc(t('sel.clear'))}">${icon('close')}</button></div>` +
-    faces.map(f => `<div class="sel-item"><div class="sel-name"><code>${esc(f.name)}</code>
-      <button class="icon-btn" data-action="copy-name" data-name="${esc(f.name)}" title="${esc(t('sel.copy'))}">${icon('copy')}</button></div>
-      <div class="muted small">${esc(faceTypeLabel(f))} · ${esc(t('sel.createdBy'))} <a href="#" data-action="tree-select" data-id="${esc(f.feature)}" class="mono">${esc(f.feature)}</a>${f.segment ? ` · ${esc(t('sel.fromSegment', { seg: f.segment }))}` : ''}</div></div>`).join('') +
+    faces.map(f => `<div class="sel-item"><div class="sel-name">${esc(refLabel(f.name))}</div>
+      <div class="muted small">${esc(faceTypeLabel(f))} · ${esc(t('sel.createdBy'))} <a href="#" data-action="tree-select" data-id="${esc(f.feature)}">${esc(featName(f.feature))}</a></div></div>`).join('') +
     (faces.length === 2 ? `<div class="sel-measure">${esc(measureFaces(faces[0], faces[1]))}</div>` : '');
   card.classList.remove('hidden');
 }
 
-// ------------------------------------------------------------------ bottom: report & agent
-
-function renderBottom() {
-  if (S.screen !== 'work') return;
-  const m = S.model;
-  const nErr = m ? m.errors.length : 0, nWarn = m ? m.warnings.length : 0;
-  $('#tab-report').innerHTML = `${esc(t('bottom.report'))}${nErr ? `<span class="badge err">${nErr}</span>` : nWarn ? `<span class="badge warn">${nWarn}</span>` : `<span class="badge ok">${icon('ok', 'tiny')}</span>`}`;
-  $('#tab-agent').innerHTML = `${esc(t('bottom.agent'))}${S.proposal ? '<span class="badge ok">1</span>' : ''}`;
-  $('#tab-report').classList.toggle('active', S.bottomTab === 'report');
-  $('#tab-agent').classList.toggle('active', S.bottomTab === 'agent');
-  $('#raw-toggle').classList.toggle('hidden', S.bottomTab !== 'report');
-  $('#raw-toggle').classList.toggle('active', S.reportRaw);
-  $('#work').classList.toggle('bottom-closed', !S.bottomOpen);
-  if (S.bottomTab === 'report') renderReport(); else renderAgent();
-}
-
-function featureSummaryReport(info) {
-  const d = info.data || {};
-  if (info.status === 'error') return t('rep.failed');
-  switch (info.kind) {
-    case 'sketch': return t('rep.sketch', { n: d.segments });
-    case 'extrude': return d.volume != null ? `+${fmt(d.volume / 1000, 2)} cm³` : '';
-    case 'fillet': return t('rep.fillet', { r: fmt(d.radius) });
-    case 'chamfer': return t('rep.chamfer', { n: d.edges, d: fmt(d.distance) });
-    case 'hole': return t('rep.hole', { n: d.count, d: fmt(d.d) }) + (d.through ? ' ' + t('rep.through') : '');
-    case 'combine': return `${t('enum.op.' + d.op)} : ${(d.tools || []).join(', ')} → ${d.target}`;
-    default: return t('sum.notSimulated');
-  }
-}
-
-function renderReport() {
-  if (S.bottomTab !== 'report') return;
-  const body = $('#bottom-body');
-  const m = S.model;
-  if (!m) { body.innerHTML = ''; return; }
-  if (S.reportRaw) {
-    body.innerHTML = `<pre class="raw-report">${esc(PartModel.reportText(m))}</pre><p class="muted small raw-note">${esc(t('rep.rawNote'))}</p>`;
-    return;
-  }
-  let html;
-  if (!m.ok) {
-    html = `<div class="rep-head err">${icon('error')}<b>${esc(t('rep.failedTitle', { n: m.errors.length }))}</b><span class="muted">${esc(t('rep.staleNote', { rev: S.lastGood ? S.lastGood.revision : '—' }))}</span></div>
-      <div class="rep-errors">${m.errors.map(e => `<button class="rep-error" data-action="goto-line" data-line="${e.line}" data-feature="${esc(e.feature || '')}">
-        <span class="code">${esc(e.code)}</span><span class="loc">${esc(t('rep.line', { n: e.line + 1 }))}${e.feature && e.feature[0] !== '@' ? ` · <code>${esc(e.feature)}</code>` : ''}</span>
-        <span class="msg">${esc(errorText(e))}</span>${hintText(e) ? `<span class="hint">${esc(t('rep.hint'))} ${esc(hintText(e))}</span>` : ''}</button>`).join('')}</div>`;
-    body.innerHTML = html;
-    return;
-  }
-  const mass = m.bodies.reduce((a, b) => a + b.mass, 0);
-  html = `<div class="rep-head ok">${icon('ok')}<b>${esc(t('rep.okTitle'))}</b><span class="muted">${esc(t('rep.okMeta', { rev: m.revision, ms: fmt(m.time, 1) }))}</span></div>
-    <div class="rep-grid">
-      <div class="rep-col"><h4>${esc(t('rep.part'))}</h4>
-        <div class="kv"><span>${esc(t('rep.bodies'))}</span><span>${m.bodies.length} ${m.bodies.length ? '(' + m.bodies.map(b => esc(b.name)).join(', ') + ')' : ''}</span></div>
-        <div class="kv"><span>${esc(t('mass.volume'))}</span><span>${esc(fmt(m.volume / 1000, 2))} cm³</span></div>
-        <div class="kv"><span>${esc(t('mass.mass'))}</span><span>${esc(fmt(mass, 1))} g (${esc(m.material)})</span></div>
-        ${m.bbox ? `<div class="kv"><span>${esc(t('mass.bbox'))}</span><span>${m.bbox.size.map(v => esc(fmtFixed(v, 1))).join(' × ')} mm</span></div>` : ''}
-      </div>
-      <div class="rep-col wide"><h4>${esc(t('rep.features'))}</h4><table class="rep-table">${m.features.map(f => `
-        <tr data-action="tree-select" data-id="${esc(f.name)}"><td>${f.status === 'ok' ? icon('ok', 'st-ok') : f.status === 'warn' ? icon('warn', 'st-warn') : icon('error', 'st-err')}</td>
-        <td class="mono">${esc(f.name)}</td><td class="muted">${esc(t('kind.' + f.kind))}</td><td>${esc(featureSummaryReport(f))}</td></tr>`).join('')}</table></div>
-      <div class="rep-col"><h4>${esc(t('rep.checks'))}</h4>
-        <div class="check">${icon('ok', 'st-ok')}${esc(t('rep.watertight'))}</div>
-        ${m.minWall ? `<div class="check">${m.minWall.value >= PartModel.MIN_WALL ? icon('ok', 'st-ok') : icon('warn', 'st-warn')}${esc(t('rep.minWall', { v: fmt(m.minWall.value, 1), min: fmt(PartModel.MIN_WALL, 1) }))}</div>` : ''}
-        <div class="check muted">${icon('print', 'tiny')}${esc(t('rep.printLater'))}</div>
-        <h4>${esc(t('rep.warnings'))}</h4>
-        ${m.warnings.length ? m.warnings.map(w => `<div class="check">${icon('warn', 'st-warn')}${esc(t('warn.' + w.code, Object.assign({ feature: w.feature }, w.args)))}</div>`).join('') : `<div class="muted">${esc(t('rep.none'))}</div>`}
-      </div>
-    </div>`;
-  body.innerHTML = html;
-}
-
-function logAgent(tool, detail) {
-  S.agentLog.unshift({ time: nowTime(), tool, detail });
-  S.agentLog = S.agentLog.slice(0, 8);
-  if (S.bottomTab === 'agent') renderAgent();
-}
-
-function agentSeesText() {
-  const lines = ['get_selection →', `  file:      ${S.fileName}`, `  revision:  ${S.revision}`];
-  lines.push(`  feature:   ${S.selectedFeature && S.selectedFeature[0] !== '@' ? S.selectedFeature : (S.creating ? S.creating.name + ' (new, not in text yet)' : '—')}`);
-  lines.push(`  faces:     [${S.selectedFaces.join(', ')}]`);
-  if (S.model && !S.model.ok) lines.push(`  build:     failed (${S.model.errors.map(e => e.code).join(', ')})`);
-  return lines.join('\n');
-}
-
-function renderAgent() {
-  if (S.screen !== 'work' || S.bottomTab !== 'agent') return;
-  const body = $('#bottom-body');
-  let status;
-  if (S.agentConnected) {
-    status = `<div class="agent-status on"><span class="dot"></span><b>${esc(t('agent.connected'))}</b></div>
-      <div class="kv"><span>${esc(t('agent.client'))}</span><span>Claude Code</span></div>
-      <div class="kv"><span>${esc(t('agent.transport'))}</span><span>stdio · <code>oxcad-mcp</code></span></div>
-      <div class="kv"><span>${esc(t('agent.rights'))}</span><span>${esc(t('agent.rightsValue'))}</span></div>
-      <button class="btn small" data-action="agent-toggle">${esc(t('agent.disconnect'))}</button>`;
-  } else {
-    status = `<div class="agent-status off"><span class="dot"></span><b>${esc(t('agent.disconnected'))}</b></div>
-      <p class="muted small">${esc(t('agent.howTo'))}</p><pre class="mini-code">"mcpServers": { "oxcad": { "command": "oxcad-mcp", "args": ["--stdio"] } }</pre>
-      <button class="btn small" data-action="agent-toggle">${esc(t('agent.connectMock'))}</button>`;
-  }
-  let proposal;
-  if (S.proposal) {
-    proposal = `<div class="proposal"><div class="prop-title">${icon('agent', 'tiny')}<b>${esc(S.proposal.title)}</b></div>
-      <p class="small">${esc(S.proposal.why)}</p>
-      <pre class="diff">${S.proposal.diff.map(l => `<span class="${l[0] === '+' ? 'add' : 'ctx'}">${esc(l)}</span>`).join('\n')}</pre>
-      <div class="choice-actions"><button class="btn small primary" data-action="prop-accept">${esc(t('prop.accept'))}</button>
-      <button class="btn small" data-action="prop-reject">${esc(t('prop.reject'))}</button></div></div>`;
-  } else proposal = `<p class="muted">${esc(t('prop.none'))}</p>`;
-  body.innerHTML = `<div class="agent-grid">
-    <div class="agent-col">${status}<p class="muted small note">${esc(t('agent.noChat'))}</p></div>
-    <div class="agent-col"><h4>${esc(t('agent.sees'))}</h4><pre class="mini-code">${esc(agentSeesText())}</pre></div>
-    <div class="agent-col"><h4>${esc(t('agent.proposal'))}</h4>${proposal}</div>
-    <div class="agent-col"><h4>${esc(t('agent.log'))}</h4>${S.agentLog.length ? `<ul class="agent-log">${S.agentLog.map(l => `<li><span class="muted">${esc(l.time)}</span> <code>${esc(l.tool)}</code> ${esc(l.detail)}</li>`).join('')}</ul>` : `<p class="muted">${esc(t('agent.logEmpty'))}</p>`}</div>
-  </div>`;
-}
-
-// --- simulated agent proposal (propose_edit over MCP)
+// ------------------------------------------------------------------ simulated agent proposal
 
 function proposeRib() {
   if (!S.agentConnected) { toast(t('prop.needAgent'), 'err'); return; }
   if (!S.doc || !featureByName('base')) { toast(t('mock.needBracket'), 'err'); return; }
   if (featureByName('rib')) { toast(t('prop.already')); return; }
-  const block = ribBlock(false);
-  const res = PartDoc.insertBlock(S.text, block);
-  S.proposal = {
-    title: t('prop.ribTitle'),
-    why: t('prop.ribWhy'),
-    text: res.text,
-    features: ['rib_profile', 'rib'],
-    diff: [`@@ ${S.fileName} — ${t('prop.diffHead', { rev: S.revision })}`].concat(block.map(l => '+    ' + l)),
-  };
-  logAgent('propose_edit', t('prop.ribTitle'));
-  S.bottomTab = 'agent';
-  S.bottomOpen = true;
+  const res = PartDoc.insertBlock(S.text, ribBlock(false));
+  S.proposal = { title: t('prop.ribTitle'), text: res.text, features: ['rib_profile', 'rib'] };
   renderAll();
 }
 
 function acceptProposal() {
   if (!S.proposal) return;
-  const p = S.proposal;
   S.proposal = null;
-  setText(p.text, { changed: [], source: 'agent' });
-  logAgent('propose_edit', t('prop.accepted'));
+  setText(PartDoc.insertBlock(S.text, ribBlock(false)).text);
   toast(t('prop.acceptedToast'), 'ok');
 }
 
 function rejectProposal() {
   S.proposal = null;
-  logAgent('propose_edit', t('prop.rejected'));
   renderAll();
 }
 
 // ------------------------------------------------------------------ export
 
-function openExport(format) {
+// The choice merge / separate is kept in the part (export_bodies), so the
+// question is asked only once per part. Changeable in the Part panel.
+function openExport(format, opts) {
+  const o = opts || {};
   const m = S.model;
   if (!m || !m.ok) { toast(t('export.fixFirst'), 'err'); return; }
   if (!m.bodies.length) { toast(t('export.empty'), 'err'); return; }
   const remembered = (S.doc.props.export_bodies || '').trim();
-  if (m.bodies.length === 1 || remembered === 'merge' || remembered === 'separate') {
+  if (m.bodies.length === 1 || (!o.ask && (remembered === 'merge' || remembered === 'separate'))) {
     doExport(format, m.bodies.length === 1 ? 'merge' : remembered, m.bodies.length > 1);
     return;
   }
-  const list = m.bodies.map(b => `<li><span class="swatch c${b.color % 4}"></span><code>${esc(b.name)}</code> <span class="muted">${esc(fmt(b.volume / 1000, 2))} cm³</span></li>`).join('');
+  const cur = remembered === 'separate' ? 'separate' : 'merge';
+  const list = m.bodies.map(b => `<li><span class="swatch c${b.color % 4}"></span>${esc(bodyLabel(b.name))} <span class="muted">${esc(fmt(b.volume / 1000, 2))} cm³</span></li>`).join('');
+  const base = S.doc.name || 'piece';
   openModal(`
     <h2>${esc(t('export.title', { fmt: format }))}</h2>
-    <p>${esc(t('export.many', { name: m.name, n: m.bodies.length }))}</p>
+    <p>${esc(t('export.many', { name: base, n: m.bodies.length }))}</p>
     <ul class="body-list">${list}</ul>
     <div class="mgroup-title">${esc(t('export.question'))}</div>
-    <label class="choice"><input type="radio" name="exp-mode" value="merge" checked data-action="exp-mode">
+    <label class="choice"><input type="radio" name="exp-mode" value="merge" ${cur === 'merge' ? 'checked' : ''}>
       <div><b>${esc(t('export.merge'))}</b><span class="muted small">${esc(t('export.mergeExplain'))}</span></div></label>
-    <label class="choice"><input type="radio" name="exp-mode" value="separate" data-action="exp-mode">
-      <div><b>${esc(t('export.separate'))}</b><span class="muted small">${esc(t(format === '3MF' ? 'export.separateExplain3mf' : 'export.separateExplain', { base: S.fileName.replace(/\.part$/, '') }))}</span></div></label>
+    <label class="choice"><input type="radio" name="exp-mode" value="separate" ${cur === 'separate' ? 'checked' : ''}>
+      <div><b>${esc(t('export.separate'))}</b><span class="muted small">${esc(t(format === '3MF' ? 'export.separateExplain3mf' : 'export.separateExplain'))}</span></div></label>
     <div class="mgroup-title">${esc(t('export.files'))}</div>
-    <pre class="mini-code" id="exp-files"></pre>
+    <ul class="file-list" id="exp-files"></ul>
     <label class="mfield inline"><span>${esc(t('export.quality'))}</span><select id="exp-quality">
       <option>${esc(t('export.q.fine'))}</option><option selected>${esc(t('export.q.normal'))}</option><option>${esc(t('export.q.coarse'))}</option></select></label>
-    <label class="check-line"><input type="checkbox" id="exp-remember"> ${esc(t('export.remember'))} <code>export_bodies</code></label>
+    <p class="muted small">${esc(t('export.remembered'))}</p>
     <div class="modal-actions"><span class="spacer"></span>
       <button class="btn" data-action="modal-close">${esc(t('common.cancel'))}</button>
       <button class="btn primary" data-action="export-go" data-fmt="${format}">${esc(t('export.go'))}</button></div>`, 'modal-export');
@@ -1605,25 +1645,23 @@ function openExport(format) {
 }
 
 function exportFiles(format, mode) {
-  const base = S.fileName.replace(/\.part$/, '');
+  const base = slug(S.doc.name || 'piece');
   const ext = format.toLowerCase();
-  const dir = 'exports/';
-  if (mode === 'merge') return [dir + base + '.' + ext];
-  if (format === '3MF') return [dir + base + '.3mf  (' + t('export.objects', { n: S.model.bodies.length }) + ')', base + '.assembly'];
-  return S.model.bodies.map(b => dir + base + '-' + b.name + '.' + ext).concat([base + '.assembly']);
+  if (mode === 'merge') return [base + '.' + ext];
+  if (format === '3MF') return [base + '.' + ext + ' — ' + t('export.objects', { n: S.model.bodies.length }), base + '.assembly'];
+  return S.model.bodies.map(b => base + '-' + slug(bodyLabel(b.name)) + '.' + ext).concat([base + '.assembly']);
 }
 
 function updateExportFiles(format) {
-  const pre = $('#exp-files');
-  if (!pre) return;
+  const ul = $('#exp-files');
+  if (!ul) return;
   const mode = ($$('input[name="exp-mode"]').find(r => r.checked) || {}).value || 'merge';
-  pre.textContent = exportFiles(format, mode).join('\n');
+  ul.innerHTML = exportFiles(format, mode).map(f => `<li>${icon('file', 'tiny')}${esc(f)}</li>`).join('');
 }
 
 function doExport(format, mode, remembered) {
   const files = exportFiles(format, mode);
-  toast(t('export.done', { files: files.join(', '), dir: PROJECTS_DIR + '/' + S.projectName }) + (remembered ? ' ' + t('export.usedRemembered') : ''), 'ok');
-  if (S.agentConnected) logAgent('notify', t('agent.log.export', { fmt: format }));
+  toast(t('export.done', { files: files.join(', '), dir: PROJECTS_DIR + '/' + S.projectName + '/exports' }) + (remembered ? ' ' + t('export.usedRemembered', { mode: t('export.mode.' + mode) }) : ''), 'ok');
 }
 
 // ------------------------------------------------------------------ modal, toast, menus
@@ -1652,10 +1690,11 @@ const MENUS = {
   file: () => [
     ['menu-new', t('menu.new'), 'Ctrl+N'],
     ['menu-open', t('menu.open'), 'Ctrl+O'],
-    ['save', t('menu.save'), 'Ctrl+S'],
     null,
     ['menu-export-stl', t('menu.exportStl')],
     ['menu-export-3mf', t('menu.export3mf')],
+    null,
+    ['open-part', t('menu.partProps')],
     null,
     ['go-home', t('menu.close')],
   ],
@@ -1688,139 +1727,6 @@ function closeMenus() {
   $('#ctx-menu').classList.add('hidden');
 }
 
-// ------------------------------------------------------------------ editor (text of the part)
-
-const Editor = (() => {
-  let ta, hl, gutter, timer = null, lastCaretLine = -1;
-  const KW = new Set(PartDoc.KEYWORDS);
-  const CONSTS = new Set(['XY', 'XZ', 'YZ', 'symmetric', 'one_side', 'two_sides', 'through', 'through_next', 'clearance', 'tap', 'heat_insert', 'auto', 'new', 'union', 'subtract', 'intersect', 'mm']);
-
-  function highlight(line) {
-    const [code, comment] = PartDoc.splitComment(line);
-    let out = '';
-    const re = /("(?:[^"\\]|\\.)*")|(\b\d+(?:\.\d+)?\b)|([A-Za-z_]\w*)|(\s+)|(.)/g;
-    let m, prev = null;
-    while ((m = re.exec(code))) {
-      if (m[1]) out += `<span class="t-str">${esc(m[1])}</span>`;
-      else if (m[2]) out += `<span class="t-num">${esc(m[2])}</span>`;
-      else if (m[3]) {
-        const w = m[3];
-        const rest = code.slice(re.lastIndex);
-        let cls = 't-id';
-        if (/^\s*:/.test(rest) && !KW.has(w)) cls = 't-key';
-        else if (prev && (PartDoc.FEATURE_KINDS.includes(prev) || prev === 'line')) cls = 't-name';
-        else if (KW.has(w)) cls = 't-kw';
-        else if (CONSTS.has(w)) cls = 't-const';
-        else if (/^M\d/.test(w)) cls = 't-const';
-        out += `<span class="${cls}">${esc(w)}</span>`;
-        prev = w;
-      } else if (m[4]) out += m[4];
-      else { out += esc(m[5]); prev = null; }
-    }
-    if (comment) out += `<span class="t-com">${esc(comment)}</span>`;
-    return out;
-  }
-
-  function init() {
-    ta = $('#code-input');
-    hl = $('#code-hl');
-    gutter = $('#code-gutter');
-    ta.addEventListener('input', () => {
-      render();
-      clearTimeout(timer);
-      timer = setTimeout(() => setText(ta.value, { source: 'editor' }), 300);
-    });
-    ta.addEventListener('scroll', sync);
-    ta.addEventListener('keydown', e => {
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        const s = ta.selectionStart, en = ta.selectionEnd;
-        ta.setRangeText('    ', s, en, 'end');
-        ta.dispatchEvent(new Event('input'));
-      }
-    });
-    const caret = () => {
-      const line = ta.value.slice(0, ta.selectionStart).split('\n').length - 1;
-      if (line === lastCaretLine) return;
-      lastCaretLine = line;
-      if (!S.doc) return;
-      const target = PartDoc.featureAtLine(S.doc, line);
-      if (target && target !== S.selectedFeature && S.panelMode !== 'create') selectFeature(target, { fromEditor: true });
-    };
-    ta.addEventListener('click', caret);
-    ta.addEventListener('keyup', e => { if (e.key.startsWith('Arrow') || e.key === 'PageUp' || e.key === 'PageDown') caret(); });
-  }
-
-  function sync() {
-    hl.scrollTop = ta.scrollTop;
-    hl.scrollLeft = ta.scrollLeft;
-    gutter.scrollTop = ta.scrollTop;
-  }
-
-  function setValue(text, revealLine) {
-    if (!ta) return;
-    const st = ta.scrollTop, sl = ta.scrollLeft;
-    ta.value = text;
-    ta.scrollTop = st;
-    ta.scrollLeft = sl;
-    render();
-    if (revealLine != null) reveal(revealLine);
-  }
-
-  function render() {
-    if (!ta) return;
-    const lines = ta.value.split('\n');
-    let selRange = null;
-    if (S.doc && S.selectedFeature) {
-      const f = featureByName(S.selectedFeature);
-      if (f) selRange = PartDoc.blockRange(S.doc, f);
-      else if (S.selectedFeature === '@params' && S.doc.paramsStart >= 0) selRange = [S.doc.paramsStart, S.doc.paramsEnd];
-    }
-    const errLines = new Set(S.model ? S.model.errors.map(e => e.line) : []);
-    const refs = S.selectedFaces;
-    let html = '', gut = '';
-    lines.forEach((l, i) => {
-      const cls = ['cl'];
-      if (selRange && i >= selRange[0] && i <= selRange[1]) cls.push('sel');
-      if (S.flash.has(i)) cls.push('flash');
-      if (errLines.has(i)) cls.push('err');
-      if (refs.length && refs.some(r => l.includes(r))) cls.push('ref');
-      html += `<div class="${cls.join(' ')}">${highlight(l) || ' '}</div>`;
-      gut += `<div class="gl ${errLines.has(i) ? 'err' : ''}">${i + 1}</div>`;
-    });
-    hl.innerHTML = `<div class="code-hl-inner">${html}</div>`;
-    gutter.innerHTML = `<div class="code-gutter-inner">${gut}</div>`;
-    sync();
-  }
-
-  function reveal(line) {
-    if (!ta) return;
-    const lh = parseFloat(getComputedStyle(ta).lineHeight) || 19;
-    const top = line * lh;
-    if (top < ta.scrollTop + lh || top > ta.scrollTop + ta.clientHeight - 3 * lh) ta.scrollTop = Math.max(0, top - ta.clientHeight / 3);
-    sync();
-  }
-
-  function gotoLine(line) {
-    if (!S.showEditor) toggleEditor(true);
-    reveal(line);
-    const lines = ta.value.split('\n');
-    let pos = 0;
-    for (let i = 0; i < line && i < lines.length; i++) pos += lines[i].length + 1;
-    ta.focus();
-    ta.setSelectionRange(pos, pos + (lines[line] || '').length);
-  }
-
-  return { init, setValue, render, reveal, gotoLine, highlight };
-})();
-
-function toggleEditor(force) {
-  S.showEditor = force !== undefined ? force : !S.showEditor;
-  $('#work').classList.toggle('no-editor', !S.showEditor);
-  renderTopbar();
-  if (S.showEditor) Editor.render();
-}
-
 // ------------------------------------------------------------------ theme & language
 
 function setTheme(theme) {
@@ -1843,30 +1749,6 @@ function setLang(lang) {
   else renderAll();
 }
 
-// ------------------------------------------------------------------ splitters
-
-function initSplitters() {
-  $$('[data-split]').forEach(sp => {
-    sp.addEventListener('pointerdown', e => {
-      e.preventDefault();
-      sp.setPointerCapture(e.pointerId);
-      const which = sp.dataset.split;
-      const work = $('#work');
-      const startX = e.clientX, startY = e.clientY;
-      const cs = getComputedStyle(work);
-      const startW = parseFloat(cs.getPropertyValue('--editor-w')) || 460;
-      const startH = parseFloat(cs.getPropertyValue('--bottom-h')) || 190;
-      const move = ev => {
-        if (which === 'editor') work.style.setProperty('--editor-w', Math.max(280, Math.min(900, startW - (ev.clientX - startX))) + 'px');
-        else work.style.setProperty('--bottom-h', Math.max(90, Math.min(600, startH - (ev.clientY - startY))) + 'px');
-      };
-      const up = () => { sp.removeEventListener('pointermove', move); sp.removeEventListener('pointerup', up); };
-      sp.addEventListener('pointermove', move);
-      sp.addEventListener('pointerup', up);
-    });
-  });
-}
-
 // ------------------------------------------------------------------ actions (event delegation)
 
 const ACTIONS = {
@@ -1883,18 +1765,21 @@ const ACTIONS = {
   },
   'np-create': () => createPart(false),
   'np-skip': () => createPart(true),
-  'modal-close': () => closeModal(),
+  'modal-close': () => {
+    closeModal();
+    // "New body…" cancelled: put the select back on the real value
+    if (S.onBodyName) { S.onBodyName = null; renderPanel(); }
+  },
   'body-name-ok': () => {
     const v = ($('#body-name').value || '').trim().replace(/"/g, '');
     closeModal();
     if (v && S.onBodyName) S.onBodyName(`new "${v}"`);
+    else renderPanel();
     S.onBodyName = null;
   },
   'go-home': () => { closeMenus(); showScreen('home'); },
-  'save': () => { closeMenus(); save(); },
   'undo': () => undo(),
   'redo': () => redo(),
-  'toggle-editor': () => toggleEditor(),
   'theme': () => setTheme(S.theme === 'dark' ? 'light' : 'dark'),
   'lang': () => setLang(S.lang === 'fr' ? 'en' : 'fr'),
   'menu': el => toggleMenu(el),
@@ -1905,7 +1790,7 @@ const ACTIONS = {
     const id = el.dataset.id;
     // already selected: do not re-render, so a double click (rename) reaches the row
     if (id === S.selectedFeature && S.panelMode === 'feature' && id !== '@bodies') return;
-    if (id === '@bodies') { S.expanded.has('@bodies') ? S.expanded.delete('@bodies') : S.expanded.add('@bodies'); }
+    if (id === '@bodies') { if (S.expanded.has(id)) S.expanded.delete(id); else S.expanded.add(id); }
     selectFeature(id);
   },
   'tree-toggle': (el, e) => {
@@ -1914,26 +1799,8 @@ const ACTIONS = {
     if (S.expanded.has(id)) S.expanded.delete(id); else S.expanded.add(id);
     renderTree();
   },
-  'seg-select': el => {
-    const sk = el.dataset.sketch, seg = el.dataset.seg;
-    const users = S.doc.features.filter(x => x.kind === 'extrude' && (x.fields.profile || '').trim() === sk).map(x => x.name);
-    S.selectedFaces = users.map(u => `${u}.side(${seg})`);
-    if (S.viewerReady) Viewer.setSelection(S.selectedFaces);
-    renderSelCard(); renderStatus(); renderAgent(); Editor.render();
-  },
-  'face-select': el => {
-    S.selectedFaces = [el.dataset.face];
-    if (S.viewerReady) Viewer.setSelection(S.selectedFaces);
-    renderSelCard(); renderStatus(); renderAgent(); Editor.render();
-  },
-  'clear-selection': () => { S.selectedFaces = []; if (S.viewerReady) Viewer.setSelection([]); renderSelCard(); renderStatus(); renderTree(); renderAgent(); Editor.render(); },
-  'copy-name': el => {
-    const name = el.dataset.name;
-    if (navigator.clipboard) navigator.clipboard.writeText(name).then(() => toast(t('sel.copied', { name }), 'ok'), () => toast(name));
-    else toast(name);
-  },
+  'clear-selection': () => { S.selectedFaces = []; if (S.viewerReady) Viewer.setSelection([]); renderSelCard(); renderStatus(); renderTree(); },
   'ctx-edit': el => { closeMenus(); selectFeature(el.dataset.id); },
-  'ctx-text': el => { closeMenus(); const f = featureByName(el.dataset.id); if (f) Editor.gotoLine(f.start); },
   'ctx-rename': el => { closeMenus(); startRename(el.dataset.id); },
   'ctx-delete': el => { closeMenus(); deleteFeature(el.dataset.id); },
   'activate-sel': el => {
@@ -1942,17 +1809,40 @@ const ACTIONS = {
     S.pendingEdge = [];
     renderPanel();
   },
-  'choice-param': () => { const c = S.choice; S.choice = null; apply(PartDoc.setParam(S.text, c.old.trim(), c.val)); },
-  'choice-fixed': () => { const c = S.choice; S.choice = null; apply(PartDoc.setField(S.text, c.feature, c.key, c.val)); },
+  'pt-add': () => {
+    let pts;
+    try { pts = PartDoc.evalPointList(currentValues().at || '[]', scope()); } catch (e) { pts = []; }
+    const last = pts[pts.length - 1];
+    pts.push(last ? [last[0] + 10, last[1]] : [0, 0]);
+    setFieldValue('at', pointsText(pts));
+  },
+  'pt-del': el => {
+    let pts;
+    try { pts = PartDoc.evalPointList(currentValues().at || '[]', scope()); } catch (e) { return; }
+    if (pts.length <= 1) { toast(t('points.keepOne')); return; }
+    pts.splice(Number(el.dataset.i), 1);
+    setFieldValue('at', pointsText(pts));
+  },
+  'pt-reset': () => setFieldValue('at', '[(0, 0)]'),
+  'choice-param': () => { const c = S.choice; S.choice = null; apply(PartDoc.setParam(S.text, c.old.trim(), numText(c.val))); },
+  'choice-fixed': () => { const c = S.choice; S.choice = null; apply(PartDoc.setField(S.text, c.feature, c.key, numText(c.val))); },
   'choice-cancel': () => { S.choice = null; renderPanel(); },
   'add-param': () => {
     let k = 1;
     while (S.doc.params.some(p => p.name === 'p' + k)) k++;
-    apply(PartDoc.insertParam(S.text, 'p' + k, '10'));
+    apply(PartDoc.insertParam(S.text, 'p' + k, '10', t('param.newName', { n: S.doc.params.length + 1 })));
   },
   'create-ok': () => createOk(),
-  'create-cancel': () => { S.creating = null; S.activeSel = null; S.panelMode = 'none'; renderPanel(); renderAgent(); },
+  'create-cancel': () => cancelCreate(),
   'panel-close': () => { S.panelMode = S.selectedFeature ? 'feature' : 'none'; renderPanel(); },
+  'open-props': () => openProps(),
+  'open-part': () => { closeMenus(); selectFeature('@part'); },
+  'goto-error': () => {
+    const e = S.model && S.model.errors[0];
+    if (!e) return;
+    if (e.feature && e.feature[0] !== '@' && featureByName(e.feature)) selectFeature(e.feature);
+    else if (e.feature === '@params') selectFeature('@params');
+  },
   'view': el => {
     const v = el.dataset.view;
     if (!S.viewerReady) return;
@@ -1960,22 +1850,10 @@ const ACTIONS = {
     else if (v === 'edges') { Viewer.setEdges(!Viewer.getEdges()); el.classList.toggle('active', Viewer.getEdges()); }
     else Viewer.setView(v);
   },
-  'bottom-tab': el => { S.bottomTab = el.dataset.tab; S.bottomOpen = true; renderBottom(); },
-  'bottom-toggle': () => { S.bottomOpen = !S.bottomOpen; renderBottom(); },
-  'raw-toggle': () => { S.reportRaw = !S.reportRaw; renderBottom(); },
-  'open-agent': () => { S.bottomTab = 'agent'; S.bottomOpen = true; renderBottom(); },
-  'open-report': () => { S.bottomTab = 'report'; S.bottomOpen = true; renderBottom(); },
-  'goto-line': el => {
-    const line = Number(el.dataset.line);
-    const f = el.dataset.feature;
-    if (f && f[0] !== '@' && featureByName(f)) selectFeature(f, { fromEditor: true });
-    Editor.gotoLine(line);
-  },
   'agent-toggle': () => {
     closeMenus();
     S.agentConnected = !S.agentConnected;
     if (!S.agentConnected) S.proposal = null;
-    else logAgent('initialize', 'Claude Code — oxcad-mcp (stdio)');
     renderAll();
   },
   'prop-accept': () => acceptProposal(),
@@ -1985,36 +1863,30 @@ const ACTIONS = {
     closeMenus();
     if (!featureByName('base')) { toast(t('mock.needBracket'), 'err'); return; }
     S.proposal = null;
-    if (!featureByName('rib')) {
-      const res = PartDoc.insertBlock(S.text, ribBlock(true));
-      setText(res.text, { changed: res.changed });
-    } else {
-      apply(PartDoc.setField(S.text, 'rib', 'body', 'new "rib"'));
-    }
+    if (!featureByName('rib')) setText(PartDoc.insertBlock(S.text, ribBlock(true)).text);
+    else apply(PartDoc.setField(S.text, 'rib', 'body', 'new "Renfort"'));
     S.tab = 'export';
     renderCmdbar();
-    openExport('STL');
+    openExport('STL', { ask: true });
   },
   'mock-error': () => {
     closeMenus();
     if (!featureByName('inner_round')) { toast(t('mock.needBracket'), 'err'); return; }
+    S.selectedFeature = 'inner_round';
+    S.panelMode = 'feature';
     apply(PartDoc.setField(S.text, 'inner_round', 'radius', '50'));
-    S.bottomTab = 'report';
-    S.bottomOpen = true;
-    renderBottom();
   },
   'mock-load-bracket': () => { closeMenus(); openBracket(); },
   'menu-export-stl': () => { closeMenus(); openExport('STL'); },
   'menu-export-3mf': () => { closeMenus(); openExport('3MF'); },
   'export-go': el => {
     const mode = ($$('input[name="exp-mode"]').find(r => r.checked) || {}).value || 'merge';
-    const remember = $('#exp-remember').checked;
     const format = el.dataset.fmt;
     closeModal();
-    if (remember) apply(PartDoc.setProp(S.text, 'export_bodies', mode));
+    // the choice is kept in the part, the question is not asked again
+    if ((S.doc.props.export_bodies || '').trim() !== mode) apply(PartDoc.setProp(S.text, 'export_bodies', mode));
     doExport(format, mode, false);
   },
-  'exp-mode': () => { const b = $('[data-action="export-go"]'); if (b) updateExportFiles(b.dataset.fmt); },
   'rename-project': () => { S.renamingProject = true; renderTopbar(); },
 };
 
@@ -2029,7 +1901,7 @@ function bindEvents() {
     fn(el, e);
   });
 
-  // right click on a tree row
+  // tree: right click, double click (rename), rename input
   $('#tree').addEventListener('contextmenu', e => {
     const row = e.target.closest('[data-ctx]');
     if (!row) return;
@@ -2071,7 +1943,8 @@ function bindEvents() {
   // field panel
   const panel = $('#panel');
   panel.addEventListener('change', e => {
-    if (e.target.tagName === 'SELECT') commitPanelInput(e.target);
+    const el = e.target;
+    if (el.tagName === 'SELECT' || el.type === 'checkbox') commitPanelInput(el);
   });
   panel.addEventListener('keydown', e => {
     const el = e.target;
@@ -2084,18 +1957,31 @@ function bindEvents() {
   });
   panel.addEventListener('focusout', e => {
     const el = e.target;
-    if (el.tagName !== 'INPUT' || !el.dataset.key || !el.isConnected) return;
-    // keep the typed value right away (the OK button may be the next click)...
+    if (el.tagName !== 'INPUT' || el.type === 'checkbox' || !el.dataset.key || !el.isConnected) return;
+    // keep a typed number of a new feature right away (the ✓ may be the next click)...
     if (S.panelMode === 'create' && S.creating && el.dataset.key.startsWith('field:')) {
-      S.creating.values[el.dataset.key.slice(6)] = el.value.trim();
+      const n = parseUserNumber(el.value);
+      if (n !== null) S.creating.values[el.dataset.key.slice(6)] = numText(n);
     }
-    // ...but re-render later, so the clicked button still exists when the click lands
-    setTimeout(() => { if (el.isConnected) commitPanelInput(el); }, 120);
+    // ...but re-render later, so the clicked button still exists when the click lands.
+    // If the panel was redrawn meanwhile (click on another row), the typed
+    // number is still written, to the feature it was typed for.
+    const feat = S.panelMode === 'feature' ? S.selectedFeature : null;
+    const key = el.dataset.key;
+    setTimeout(() => {
+      if (el.isConnected) { commitPanelInput(el); return; }
+      const copy = { dataset: { key }, value: el.value, tagName: 'INPUT' };
+      if (/^(param|pname):/.test(key)) commitPanelInput(copy);
+      else if (feat && key.startsWith('field:') && featureByName(feat)) commitPanelInput(copy, feat);
+    }, 120);
   });
 
-  // export dialog radio buttons and modal keyboard
+  // export dialog radio buttons, new part dialog
   document.addEventListener('change', e => {
-    if (e.target.name === 'exp-mode') ACTIONS['exp-mode']();
+    if (e.target.name === 'exp-mode') {
+      const b = $('[data-action="export-go"]');
+      if (b) updateExportFiles(b.dataset.fmt);
+    }
     if (e.target.name === 'np-where') {
       const p = $('#np-project');
       if (p) p.classList.remove('invalid');
@@ -2104,14 +1990,13 @@ function bindEvents() {
 
   document.addEventListener('keydown', e => {
     const tag = (e.target.tagName || '').toLowerCase();
-    const inField = (tag === 'input' || tag === 'select') || (tag === 'textarea' && e.target.id !== 'code-input');
-    const inEditor = e.target.id === 'code-input';
+    const inField = tag === 'input' || tag === 'select' || tag === 'textarea';
     const mod = e.ctrlKey || e.metaKey;
     if (e.key === 'Escape') {
-      if (isModalOpen()) { closeModal(); return; }
+      if (isModalOpen()) { ACTIONS['modal-close'](); return; }
       closeMenus();
       if (S.activeSel) { S.activeSel = null; S.pendingEdge = []; renderPanel(); return; }
-      if (S.panelMode === 'create') { ACTIONS['create-cancel'](); return; }
+      if (S.panelMode === 'create') { cancelCreate(); return; }
       if (!inField) ACTIONS['clear-selection']();
       return;
     }
@@ -2128,11 +2013,11 @@ function bindEvents() {
     }
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'z' && !inField) { e.preventDefault(); undo(); return; }
     if (mod && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z')) && !inField) { e.preventDefault(); redo(); return; }
-    if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); save(); return; }
-    if (mod && e.key.toLowerCase() === 'e') { e.preventDefault(); toggleEditor(); return; }
+    if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); toast(t('toast.autosave')); return; }
     if (mod && e.key.toLowerCase() === 'n') { e.preventDefault(); openNewPartDialog(); return; }
-    if (inField || inEditor || mod) return;
-    if (e.key === 'f' || e.key === 'F') { if (S.viewerReady) Viewer.fit(); }
+    if (inField || mod) return;
+    if (e.key === 'Enter' && S.panelMode === 'create') { e.preventDefault(); createOk(); }
+    else if (e.key === 'f' || e.key === 'F') { if (S.viewerReady) Viewer.fit(); }
     else if (e.key === 'Delete' && S.selectedFeature && S.selectedFeature[0] !== '@') deleteFeature(S.selectedFeature);
     else if (e.key === 'F2' && S.selectedFeature && S.selectedFeature[0] !== '@') { e.preventDefault(); startRename(S.selectedFeature); }
   });
@@ -2147,11 +2032,7 @@ function start() {
     const lg = localStorage.getItem('oxcad-mock-lang');
     if (lg === 'fr' || lg === 'en') S.lang = lg;
   } catch (e) { /* ignore */ }
-  S.showEditor = window.innerWidth >= 1500;
-  $('#work').classList.toggle('no-editor', !S.showEditor);
-  Editor.init();
   bindEvents();
-  initSplitters();
   setLang(S.lang);
   showScreen('home');
   // direct link to the modelling screen: index.html#bracket

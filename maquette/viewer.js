@@ -1,8 +1,10 @@
 // Oxcad mock-up — 3D view (three.js r147, UMD build from a CDN).
 //
-// Mouse (close to SolidWorks): wheel = zoom at cursor, middle or left drag =
-// rotate, right drag or Ctrl+middle = pan, left click = select a face,
-// Ctrl+click = add to selection, double click = edit the feature of the face.
+// Mouse (close to SolidWorks): wheel = zoom at cursor, middle drag = rotate,
+// Ctrl+middle or right drag = pan. Left drag started in empty space also
+// rotates (laptops); started on the part it does nothing (selection button).
+// Left click = select a face, Ctrl+click = add to selection, double click =
+// edit the feature that made the face.
 // Z is up, as in the part text (sketch plane XZ = front).
 'use strict';
 
@@ -283,7 +285,10 @@ const Viewer = (() => {
     canvas.addEventListener('contextmenu', e => e.preventDefault());
     canvas.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); }); // no auto-scroll
     canvas.addEventListener('pointerdown', e => {
-      drag = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, button: e.button, moved: false };
+      // left drag turns the view only when it starts in empty space;
+      // on the part, the left button is for selecting
+      const onPart = e.button === 0 && !!pick(e.clientX, e.clientY);
+      drag = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, button: e.button, moved: false, onPart };
       canvas.setPointerCapture(e.pointerId);
       if (e.button === 1) e.preventDefault();
     });
@@ -293,6 +298,7 @@ const Viewer = (() => {
         drag.lx = e.clientX; drag.ly = e.clientY;
         if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) drag.moved = true;
         if (!drag.moved) return;
+        if (drag.button === 0 && drag.onPart) return;
         const pan = drag.button === 2 || (drag.button === 1 && e.ctrlKey) || (drag.button === 0 && e.shiftKey);
         if (pan) {
           const scale = (2 * view.dist * Math.tan(THREE.MathUtils.degToRad(FOV) / 2)) / canvas.clientHeight;

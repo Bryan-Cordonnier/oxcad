@@ -1,72 +1,79 @@
-# Maquette de l'interface d'Oxcad — notes
+# Maquette de l'interface d'Oxcad — notes (v2, simplifiée)
 
-*20/12/2026, agent (Claude Opus 5.5). But : une maquette que Bryan ajuste, puis que la vraie interface (egui + wgpu) respecte.*
+*21/12/2026, agent (Claude Opus 5.5). La v1 (commit a748ca4) était « beaucoup trop complexe » : elle montrait le texte de la pièce partout. La v2 garde le texte comme format de fichier et comme porte d'entrée de l'IA, mais **il n'apparaît plus nulle part à l'écran**.*
 
 ## Ouvrir la maquette
 
-- Ouvrir `maquette/index.html` dans un navigateur récent (Firefox, Chrome). Pas de serveur nécessaire.
-- La vue 3D a besoin d'Internet : three.js (r147) vient d'un CDN (jsdelivr, puis unpkg en secours). Sans Internet, tout le reste marche et un message remplace la vue 3D.
-- Raccourci : `index.html#bracket` ouvre directement l'écran de l'équerre.
-- **Non vérifié dans un navigateur** : je n'en avais pas. Le code a été relu (par moi et par un second agent), mais c'est à Main de l'ouvrir et de regarder la console.
+- Ouvrir `maquette/index.html` dans un navigateur récent. Pas de serveur.
+- La vue 3D a besoin d'Internet (three.js r147 depuis un CDN). Sans Internet, un message remplace la vue ; le reste marche.
+- Raccourci : `index.html#bracket` ouvre directement l'équerre.
+- **Non vérifié dans un navigateur, ni exécuté** : sur ma machine, seul `node --version` était autorisé, pas l'exécution de scripts. Le code a été relu (par moi et par un second agent). J'ai écrit un test sans navigateur, `maquette/verif/smoke.js` (faux DOM, une trentaine de vérifications, et une recherche de « code qui dépasse » dans tout ce qui s'affiche) : **à lancer par Main** depuis la racine : `node maquette/verif/smoke.js maquette fr`, puis `… maquette en`.
 
-## Ce qu'on peut cliquer
+## Ce qui a été retiré
 
-| Où | Quoi |
+- L'éditeur de texte (colonne de droite), le bouton « Texte » et Ctrl+E, les numéros de ligne.
+- Le bloc « Dans le fichier : lignes 33 à 36 » et l'aperçu du bloc lors d'une création.
+- Le panneau du bas : le compte rendu détaillé, le « Texte brut (lu par l'IA) », l'onglet Assistant IA (ce que l'agent voit, diff, journal, configuration MCP).
+- Le nom du champ du texte à côté de chaque libellé (`radius`, `edges`…).
+- Toutes les références et expressions : `edge_between(...)`, `base.side(c)`, `inner_r + t`, `leg / 2 - 8`, `[(…)]`, `new "rib"`, `export_bodies`.
+- Les noms internes (`inner_round`, `fillet1`, `main`), les codes d'erreur (E0507), les numéros de révision.
+- Le bouton Enregistrer et le point orange « non enregistré ».
+- Les traits de l'esquisse dans l'arbre (a…f) et leur tableau.
+- La pastille « Agent connecté (MCP) » en haut, remplacée par un petit indicateur dans la barre d'état.
+
+## Comment c'est affiché maintenant
+
+| Avant (v1) | Maintenant (v2) |
 |---|---|
-| Accueil | Nouvelle pièce (boîte : nouveau projet / rattacher / passer → « Sans titre »), projets récents dépliables, dossier des projets. Seul `bracket.part` s'ouvre. |
-| Barre du haut | Fichier, enregistrer, annuler/rétablir, fil d'Ariane (cliquer sur le projet pour le renommer), pastille « Agent connecté (MCP) », Texte (afficher/masquer, Ctrl+E), FR/EN, thème clair/sombre, menu **Maquette** (états à simuler). |
-| Barre d'outils | 5 onglets : Esquisse, Fonctions, Morceaux, Évaluer, Exporter. Chaque onglet a une phrase d'explication à droite. |
-| Arbre | Pièce, Morceaux, Paramètres, Origine et plans, puis les fonctions avec leur nom, leur type et la valeur clé (« inner_round · Congé · R6 »). L'esquisse se déplie : ses traits a…f. Clic droit : modifier, voir le texte, renommer (F2), supprimer (Suppr). Double-clic : renommer. |
-| Panneau de champs | Les champs de la fonction sélectionnée, groupés comme une boîte SolidWorks. Chaque champ affiche le **nom du champ dans le texte** (`radius`) à droite. En bas : les lignes exactes du fichier. |
-| Vue 3D | Équerre calculée depuis le texte (esquisse évaluée, congés exacts, trous). Survol : nom stable de la face. Clic : sélection (carte en haut à gauche, avec « copier le nom »). Ctrl+clic : ajouter. Double-clic : ouvre la fonction qui a créé la face. |
-| Texte | Éditable, coloré. Le bloc de la fonction sélectionnée est surligné, la ligne modifiée clignote, les lignes qui citent la face sélectionnée sont teintées en orange. Cliquer dans un bloc sélectionne la fonction. |
-| Compte rendu | Vue lisible (pièce, fonctions, contrôles, avertissements) ou **texte brut** exact que lit l'IA. Les erreurs sont cliquables (vont à la ligne). |
-| Assistant IA | État de la connexion MCP, ce que l'agent voit (`get_selection`), proposition en attente avec diff, journal. Pas de chat. |
+| `inner_round · Congé · R6` | **Congé 1** · R 6 |
+| `leg_holes` | **Trous 1** · 2 × M5 |
+| `base.side(c)` | Face latérale 3 de Extrusion 1 |
+| `edge_between(base.side(c), base.side(d))` | Arête entre les faces latérales 3 et 4 de Extrusion 1 |
+| `base.edges(start) + base.edges(end)` | Tour des faces de début et de fin de Extrusion 1 |
+| `radius: inner_r` (champ texte) | Rayon **6** mm · 🔗 lié au paramètre « Rayon intérieur » |
+| `radius: inner_r + t` | Rayon **10** mm · 🔗 calculé : Rayon intérieur + Épaisseur |
+| `t = 4 // thickness` | **Épaisseur = 4 mm** (liste, nom modifiable) · Utilisé par : Extrusion 1… |
+| `at: [(leg / 2 - 8, -8), …]` | Petit tableau : n°, Le long (mm), En travers (mm), + Ajouter un trou |
+| `main`, `new "rib"` | Morceau principal, Renfort |
+| `E0507 radius 50 too large… try radius: 46` | Congé 1 : Rayon de 50 mm trop grand : au plus 46 mm ici. — essayez 46 mm |
+| Compte rendu permanent en bas | **✓ Pièce reconstruite** dans la barre d'état ; clic = « Propriétés de la pièce » |
 
-**Scénarios à essayer** :
-1. Sélectionner `inner_round`, taper `8` dans Rayon puis Entrée → la maquette demande : « Changer inner_r = 8 » (affecte aussi `outer_round`) ou « Valeur fixe 8 ici seulement ». La ligne change dans le texte, la pièce se reconstruit.
-2. Dans le texte, remplacer `radius: inner_r` par `radius: 3` → le panneau et la 3D suivent.
-3. Paramètres → `leg = 70` : toute l'équerre s'allonge, les noms de faces restent.
-4. Menu Maquette → « Simuler une erreur » : rayon 50 → erreur E0507 avec la piste « essayez radius: 46 », la vue garde la dernière version valide.
-5. Menu Maquette → « Simuler une proposition de l'agent » : renfort fantôme vert dans la vue, diff dans l'onglet Assistant IA, Accepter/Refuser.
-6. Menu Maquette → « État : morceaux séparés à l'export » : ajoute un renfort en morceau à part (`body: new "rib"`, en orange) et ouvre la boîte « fusionner ou pièces séparées (assemblage) ».
-7. Onglet Fonctions → Congé, puis cliquer deux faces voisines dans la vue : le champ Arêtes s'écrit `edge_between(…)` ; ✓ ajoute le bloc au texte.
-8. Onglet Évaluer → Mesurer, cliquer `base.side(c)` et `base.side(a)` → distance 4 mm.
+## Écran de modélisation
 
-## Choix d'ergonomie (et pourquoi)
+- **Barre du haut** : Accueil, Fichier, Annuler/Rétablir, projet › pièce, FR/EN, thème, menu « Maquette » (en pointillés, pour la démonstration seulement).
+- **Barre d'outils** à onglets : Esquisse, Fonctions, Morceaux, Évaluer, Exporter.
+- **À gauche, côte à côte** : l'arbre (Pièce, Morceaux, Paramètres, Origine et plans, puis les fonctions) et le panneau des réglages de la fonction choisie (libellé à gauche, valeur à droite, en groupes comme SolidWorks).
+- **Au centre** : la vue 3D. Survol = nom en mots de la face ; clic = sélection (carte en haut à gauche, « créée par Congé 1 ») ; deux faces = mesure ; double-clic = ouvre la fonction.
+- **Barre d'état fine** : ✓ Pièce reconstruite (ou l'erreur en rouge, cliquable), la face sélectionnée, l'aide souris, la matière, « Enregistré », ● Assistant connecté.
+- **Sur demande** : Évaluer ▸ Propriétés de la pièce (volume 10,73 cm³, masse 13,6 g, surface, encombrement, paroi la plus fine, avertissements) ; Évaluer ▸ Mesurer.
 
-1. **Arbre et panneau côte à côte, pas l'un à la place de l'autre.** Dans SolidWorks, la boîte de la fonction cache l'arbre (PropertyManager). Ici les deux sont visibles : on garde le contexte, et on voit quelle fonction on modifie.
-2. **Le nom du champ du texte est écrit à côté de chaque libellé** (`Rayon … radius`). C'est le lien visible entre le panneau et le texte : on apprend le langage en cliquant.
-3. **Modifications appliquées en direct**, avec Ctrl+Z, pour une fonction existante. Pas de ✓/✗ : le texte est la vérité, chaque changement est une révision. **Pour une nouvelle fonction**, au contraire, ✓/✗ comme SolidWorks : rien n'est écrit dans le texte avant de valider (aperçu du bloc en bas du panneau).
-4. **Une valeur qui vient d'un paramètre n'est jamais écrasée en silence** (étude §2.8.3) : la maquette demande « changer le paramètre » ou « valeur fixe ici ».
-5. **Arbre plus parlant que SolidWorks** : nom choisi (`inner_round`) + type (« Congé ») + valeur clé (« R6 »), au lieu de « Congé3 ». Les erreurs sont en rouge dans l'arbre, avec le message au survol.
-6. **Noms de faces partout** : au survol, dans la carte de sélection, dans la barre d'état, dans ce que voit l'IA. Le tableau des traits de l'esquisse montre quelle face chaque trait nomme (`c → base.side(c)`).
-7. **Le compte rendu a deux vues** : lisible en français, et le texte brut anglais que lit l'IA. Bryan voit exactement ce que l'agent reçoit.
-8. **Erreur = on garde la dernière pièce valide**, avec un bandeau rouge et le message traduit depuis le code (E0507). Le moteur ne devine jamais.
-9. **Suppression refusée si d'autres fonctions en dépendent**, avec la liste (étude §2.8). Sinon suppression directe + Ctrl+Z, sans boîte de confirmation.
-10. **Souris proche de SolidWorks** : molette = zoom vers le curseur, bouton du milieu = rotation (Ctrl+milieu = déplacement). En plus, pour un portable : glisser avec le bouton gauche = rotation, clic droit glissé = déplacement. F = tout voir.
-11. **Zones de sélection actives en rose** (comme les cases de sélection SolidWorks) : on voit quelle case attend un clic dans la vue.
-12. **Couleurs par morceau seulement quand il y en a plusieurs** : un seul morceau = gris ; un morceau à part = orange. Cela rend visible la notion de morceau.
-13. **Pas de chat** (décision de Bryan) : la pastille en haut dit si un agent est branché ; l'onglet Assistant IA montre ce qu'il voit et ses propositions (Accepter/Refuser), comme `get_selection` / `propose_edit` de l'étude §4.5.
-14. **Menu « Maquette » séparé, en pointillés** : tout ce qui sert seulement à la démonstration y est rangé, pour ne pas le confondre avec la vraie interface.
-15. **Traduction** : toutes les chaînes affichées passent par `t('clé')` (fichier `i18n.js`, français + anglais). Le bouton FR/EN le prouve. Dans le vrai logiciel : fichiers Fluent.
+## Décisions de Bryan appliquées
 
-## Limites de la maquette (volontaires)
+1. **Fonction existante : modification en direct**, Ctrl+Z pour revenir. **Nouvelle fonction : ✓ / ✗** (rien n'est ajouté avant ✓).
+2. **Trous mesurés depuis le milieu** de la face (le long du trait) et depuis le milieu de la largeur. L'équerre a maintenant ses trous à (0 ; ±8) sur les deux ailes : ils sont symétriques (centres à 27 mm de l'angle extérieur sur chaque aile). Le moteur de la maquette (`model.js`) a été changé en conséquence.
+3. **Souris** : bouton du milieu = tourner (Ctrl+milieu = déplacer), comme SolidWorks. Clic gauche glissé **dans le vide** = tourner ; commencé **sur la pièce**, il ne tourne pas (le clic gauche sert à sélectionner). Clic droit glissé = déplacer (gardé de la v1). Molette = zoom vers le curseur. F = tout voir.
+4. **Enregistrement automatique** : plus de bouton ni de point « non enregistré » ; « Enregistré » dans la barre d'état ; Ctrl+S affiche juste que c'est automatique.
+5. **Choix d'export retenu dans la pièce** : la question « fusionner ou pièces séparées » n'est posée qu'une fois par pièce ; ensuite l'export est direct. Le choix se change dans Fichier ▸ Réglages de la pièce (Demander / fusionner / pièces séparées).
 
-- Pas d'esquisse à la souris (les outils Esquisse affichent un message).
-- La « géométrie » est calculée par un petit moteur JS (`model.js`) qui ne sait faire que : esquisses en traits droits, extrusions, congés sur arêtes parallèles à l'extrusion, trous dans le repère d'une face latérale, fusion de morceaux. Les chanfreins de 0,6 mm ne sont pas dessinés (comptés dans le compte rendu seulement). Enlèvement, révolution, Creuser et Garder le commun : le bloc est écrit, la forme n'est pas calculée (avertissement).
-- Volume, masse, paroi mini : calculés pour de vrai sur cette géométrie (équerre : 10,73 cm³, 13,6 g en PETG à 1,27 g/cm³ ; l'étude disait 11,62 cm³ à titre d'illustration).
-- Export : simulé (message avec les fichiers qui seraient produits).
+## Ce qui est gardé de la v1
+
+Accueil et projets (le fichier `.part` n'est plus montré : on voit le nom de la pièce), nouvelle pièce, vue 3D de l'équerre (rotation, zoom, faces qui s'éclairent), modification d'un champ qui met la pièce à jour, question « changer le paramètre partout ou seulement ici » quand on tape un nombre sur une valeur liée, onglet Morceaux, boîte « morceaux séparés à l'export », suppression refusée si d'autres fonctions s'appuient dessus, thèmes sombre (par défaut) et clair, FR/EN.
+
+## Comment le texte reste la vérité (pour Main, invisible pour l'utilisateur)
+
+- Le texte est toujours le modèle interne (`S.text` dans `app.js`) ; chaque action reste une petite modification du texte, puis tout est recalculé.
+- **Noms affichés** : « Congé 1 » est calculé (type + rang). Si l'utilisateur renomme, le nom est écrit dans le texte en `label: "Congé intérieur"` ; le nom interne (`inner_round`), utilisé par les références, ne change jamais.
+- **Noms des paramètres** : c'est le commentaire de la ligne (`t = 4  // Épaisseur`). Le renommer réécrit ce commentaire.
+- Nouveaux fichiers ajoutés : `maquette/verif/smoke.js` (test sans navigateur). Retouches : `partdoc.js` (nom de paramètre, `label`, retrait d'un réglage de pièce), `model.js` (trous depuis le milieu), `viewer.js` (souris).
+
+## Limites (inchangées)
+
+Pas d'esquisse à la souris. Le petit moteur JS ne calcule que : esquisses en traits droits, extrusions, congés parallèles à l'extrusion, trous sur une face latérale, fusion de morceaux. Chanfreins, enlèvement, révolution, Creuser et Garder le commun : ajoutés mais pas dessinés. Export simulé.
 
 ## Questions pour Bryan
 
-1. **Disposition** : arbre + panneau côte à côte à gauche, texte à droite. Préfères-tu le panneau **à la place de l'arbre** (comme SolidWorks), ou le texte **sous** la vue 3D ?
-2. **Valider** : modifications en direct pour une fonction existante (Ctrl+Z), ✓/✗ pour une nouvelle. Ou veux-tu ✓/✗ partout, comme SolidWorks ?
-3. **Repère des trous** : avec `u` mesuré depuis le **début du trait**, `leg / 2 - 8` met les trous de l'aile horizontale à 17 mm du bout, et ceux de l'aile verticale à 21 mm du bas. Les deux ailes ne sont pas symétriques. Faut-il mesurer `u` depuis le **milieu** du trait, ou depuis l'**angle** de la pièce ?
-4. **Souris** : garder aussi « clic gauche glissé = rotation » (pratique sur portable), ou strictement comme SolidWorks (bouton du milieu seulement) ?
-5. **Mot « morceau »** dans l'interface (et `body` dans le texte) : OK ? Et les trois outils « Fusionner / Creuser / Garder le commun » ?
-6. **Enregistrement** : manuel (Ctrl+S, point orange « non enregistré ») comme ici, ou automatique à chaque révision (le texte est déjà versionné) ?
-7. **Choix d'export retenu dans la pièce** : la maquette propose d'écrire `export_bodies: merge` dans le texte. Bonne idée, ou réglage du projet plutôt que de la pièce ?
-8. **Nom du serveur MCP** : la maquette écrit `oxcad-mcp`. Les crates restent-elles en `cad-` ou passent-elles en `oxcad-` ?
-9. **Noms automatiques** des nouvelles fonctions : `fillet1`, `hole1`, `merge1`… (anglais, comme le code). OK, ou faut-il un nom français à l'écran ?
-10. **Thème par défaut** : sombre (comme ici) ou clair (comme SolidWorks) ?
+1. **Noms des paramètres** : je les écris en commentaire dans le texte (`t = 4  // Épaisseur`). Ça te va, ou faut-il une vraie syntaxe (par ex. `t = 4 "Épaisseur"`) ?
+2. **Faces** : « Face latérale 3 de Extrusion 1 » (numéro du trait dans l'esquisse). Assez parlant, ou préfères-tu un nom par direction (« Face du dessus ») ?
+3. **Renommer une fonction** ne change que le nom affiché (« Congé intérieur »), pas le nom interne que lit l'IA. OK ?
+4. **Souris** : en plus du milieu et du glisser dans le vide, j'ai gardé « clic droit glissé = déplacer ». À garder ?
+5. **Valeur calculée** (« calculé : Rayon intérieur + Épaisseur ») : suffisant, ou faut-il pouvoir taper un calcul dans un champ ?

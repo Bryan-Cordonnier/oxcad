@@ -3,7 +3,8 @@
 // This is a stand-in for the real engine (cad-engine on OpenCascade).
 // It only knows what the bracket needs: closed line sketches, extrusions,
 // fillets on edges parallel to the extrusion (done exactly in 2D on the
-// profile), holes placed in the frame of a side face, and body combines.
+// profile), holes placed in the frame of a side face (u from the middle of
+// the segment, v across from the mid-plane), and body combines.
 // Faces get the stable names of the study: base.side(c), base.start,
 // inner_round.face, leg_holes.bore[1]...
 // No THREE dependency: the viewer turns face descriptors into meshes.
@@ -93,7 +94,7 @@ const PartModel = (() => {
     E0502: () => 'pick two segments that follow each other in the sketch',
     E0302: () => 'check the name, or move this feature after the one it uses',
     E0202: () => 'declare it in params { } first',
-    E0702: () => 'u runs along the segment from its start point, v across the width (0 = mid-plane)',
+    E0702: () => 'u runs along the segment from its middle, v across the width (0 = mid-plane)',
   };
   const message = (code, args) => (MESSAGES[code] ? MESSAGES[code](args || {}) : code);
   const hint = (code, args) => (HINTS[code] ? HINTS[code](args || {}) : null);
@@ -332,7 +333,6 @@ const PartModel = (() => {
       const b = res.bodies.find(x => x.solids.includes(face.solid));
       face.body = b ? b.name : null;
       face.color = b ? b.color : 0;
-      res.area += face.area;
     }
     res.faces = res.faces.filter(fc => !fc.consumed);
 
@@ -347,6 +347,8 @@ const PartModel = (() => {
       order.indexOf(g.solid) < order.indexOf(fc.solid) &&
       d3(fc.normal, g.normal) < -0.9999 &&
       Math.abs(d3([fc.point[0] - g.point[0], fc.point[1] - g.point[1], fc.point[2] - g.point[2]], g.normal)) < 1e-6));
+    // area of the outer skin only (after both filters above)
+    for (const face of res.faces) res.area += face.area;
 
     // bbox
     if (res.faces.length) {
@@ -449,14 +451,16 @@ const PartModel = (() => {
       const i = h.seg;
       const r = h.d / 2;
       const s0 = startTrim[i], s1 = L[i] - endTrim[i];
-      const c = [h.u, nMid + h.v];
+      // u is measured from the middle of the segment (stable when fillets change)
+      const uAbs = L[i] / 2 + h.u;
+      const c = [uAbs, nMid + h.v];
       if (c[0] - r < s0 - 1e-6 || c[0] + r > s1 + 1e-6 || c[1] - r < solid.n0 - 1e-6 || c[1] + r > solid.n1 + 1e-6) {
         throw new BuildError('E0702', { index: h.index + 1, u: fmtNum(h.u), v: fmtNum(h.v), face: `${solid.name}.side(${sk.segNames[i]})`, feature: h.feature }, h.line);
       }
       noteWall(Math.min(c[0] - r - s0, s1 - c[0] - r, c[1] - r - solid.n0, solid.n1 - c[1] - r), `${h.feature} to edge`);
       sideHoles[i].push({ c, r });
       // find the exit face for a through hole: antiparallel segment hit by the axis
-      const Q = add(P[i], mul(D[i], h.u));
+      const Q = add(P[i], mul(D[i], uAbs));
       let best = null;
       for (let j = 0; j < n; j++) {
         if (j === i || dot(N2[i], N2[j]) > -0.999) continue;

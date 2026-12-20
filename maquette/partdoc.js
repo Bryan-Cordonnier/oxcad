@@ -269,19 +269,56 @@ const PartDoc = (() => {
     return { text: lines.join('\n'), changed: [p.line] };
   }
 
-  function insertParam(text, name, value) {
+  // A comment on one line only: no line breaks, no nested "//".
+  const cleanComment = c => String(c || '').replace(/\s+/g, ' ').replace(/\/\//g, '/').trim();
+
+  function insertParam(text, name, value, comment) {
     const doc = parse(text);
     const lines = text.split('\n');
+    const c = cleanComment(comment);
+    const body = name + ' = ' + value + (c ? '    // ' + c : '');
     if (doc.paramsEnd < 0) {
       // no params block yet: create one right after the part header
       const ind = indentOf(lines[doc.partStart]) + '    ';
       const at = doc.partStart + 1 + Object.keys(doc.propLines).length;
-      lines.splice(at, 0, '', ind + 'params {', ind + '    ' + name + ' = ' + value, ind + '}');
+      lines.splice(at, 0, '', ind + 'params {', ind + '    ' + body, ind + '}');
       return { text: lines.join('\n'), changed: [at + 2] };
     }
     const ind = doc.params.length ? indentOf(lines[doc.params[0].line]) : indentOf(lines[doc.paramsStart]) + '    ';
-    lines.splice(doc.paramsEnd, 0, ind + name + ' = ' + value);
+    lines.splice(doc.paramsEnd, 0, ind + body);
     return { text: lines.join('\n'), changed: [doc.paramsEnd] };
+  }
+
+  // The comment of a parameter line is its displayed name ("t = 4 // Épaisseur").
+  function setParamComment(text, name, comment) {
+    const doc = parse(text);
+    const p = doc.params.find(x => x.name === name);
+    if (!p) return { text, changed: [] };
+    const lines = text.split('\n');
+    const [code, old] = splitComment(lines[p.line]);
+    const base = code.replace(/\s+$/, '');
+    const c = cleanComment(comment);
+    const col = old ? code.length : base.length + 4;
+    lines[p.line] = c ? base + ' '.repeat(Math.max(1, col - base.length)) + '// ' + c : base;
+    return { text: lines.join('\n'), changed: [p.line] };
+  }
+
+  function removeProp(text, key) {
+    const doc = parse(text);
+    if (!hasOwn(doc.propLines, key)) return { text, changed: [] };
+    const lines = text.split('\n');
+    lines.splice(doc.propLines[key], 1);
+    return { text: lines.join('\n'), changed: [] };
+  }
+
+  // `"Congé intérieur"` -> `Congé intérieur`
+  function unquote(v) {
+    const s = String(v == null ? '' : v).trim();
+    return s.length >= 2 && s[0] === '"' && s[s.length - 1] === '"' ? s.slice(1, -1) : s;
+  }
+  // A user label written as a string field (no quotes, no "//" inside).
+  function quoteLabel(v) {
+    return '"' + String(v).replace(/"/g, "'").replace(/\/\//g, '/').trim() + '"';
   }
 
   function setProp(text, key, value) {
@@ -397,7 +434,8 @@ const PartDoc = (() => {
     FEATURE_KINDS, KEYWORDS, ExprError,
     splitComment, parse, evalExpr, evalPoint, evalPointList, splitTop,
     isPlainNumber, isIdentifier, isValidName, uniqueName,
-    setField, removeField, setParam, insertParam, setProp, setPartName,
+    setField, removeField, setParam, insertParam, setParamComment, setProp, removeProp, setPartName,
+    unquote, quoteLabel,
     insertBlock, removeFeature, renameFeature, dependents, paramUsers,
     featureAtLine, blockRange,
   };
