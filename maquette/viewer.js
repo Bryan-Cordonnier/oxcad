@@ -34,8 +34,12 @@ const Viewer = (() => {
     container = el;
     callbacks = cb || {};
     if (typeof THREE === 'undefined') return false;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    } catch (e) {
+      return false; // no WebGL: the app shows its "no 3D view" message
+    }
     ok = true;
-    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setPixelRatio(window.devicePixelRatio || 1);
     canvas = renderer.domElement;
     canvas.className = 'view-canvas';

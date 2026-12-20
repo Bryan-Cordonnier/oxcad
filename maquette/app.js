@@ -1190,6 +1190,7 @@ function createOk() {
   const name = c.name;
   S.creating = null;
   S.activeSel = null;
+  S.panelMode = 'none'; // renderPanel must not read the creation state any more
   setText(res.text, { changed: res.changed });
   selectFeature(name);
   toast(t('create.done', { name }), 'ok');
@@ -1902,6 +1903,8 @@ const ACTIONS = {
   'tree-select': (el, e) => {
     e.preventDefault();
     const id = el.dataset.id;
+    // already selected: do not re-render, so a double click (rename) reaches the row
+    if (id === S.selectedFeature && S.panelMode === 'feature' && id !== '@bodies') return;
     if (id === '@bodies') { S.expanded.has('@bodies') ? S.expanded.delete('@bodies') : S.expanded.add('@bodies'); }
     selectFeature(id);
   },
