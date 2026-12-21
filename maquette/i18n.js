@@ -14,7 +14,7 @@ const I18N = {
     'common.close': 'Fermer',
 
     // home
-    'home.version': 'version 0.1 — maquette v2',
+    'home.version': 'version 0.1 — maquette v3',
     'home.actions': 'Commencer',
     'home.newPart': 'Nouvelle pièce',
     'home.newPartSub': 'Rangée dans un projet',
@@ -488,7 +488,7 @@ const I18N = {
     'common.ok': 'OK',
     'common.later': 'planned for later',
     'common.close': 'Close',
-    'home.version': 'version 0.1 — mock-up v2',
+    'home.version': 'version 0.1 — mock-up v3',
     'home.actions': 'Start',
     'home.newPart': 'New part',
     'home.newPartSub': 'Kept inside a project',
