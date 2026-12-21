@@ -293,7 +293,7 @@ const S = {
   sketch: null,        // sketch mode: { feature: internal name or null (new), plane, tool: null | 'line'… }
   // assistant under the tree. mode: 'chat' (talk to it) or 'follow' (what the
   // external agent does, short lines); the choice is not made yet (Mock-up menu).
-  assist: { open: false, mode: 'chat', h: 300, msgs: [], log: [], busy: false, draft: '' },
+  assist: { open: false, mode: 'none', h: 300, msgs: [], log: [], busy: false, draft: '' },
   palette: null,       // tool search: { q, idx } while open
   returnTo: null,      // feature being edited when Measure / Part properties were opened over it
   flash: null,         // feature just added by the assistant, lit for a moment in the tree
@@ -871,6 +871,7 @@ function renderBar() {
   work.classList.toggle('editing', lv === 'edit');
   work.classList.toggle('tree-collapsed', S.treeCollapsed);
   work.classList.toggle('assist-open', S.assist.open);
+  work.classList.toggle('assist-none', S.assist.mode === 'none'); // décision C du 21/12 : pas de zone en v1
   // back link at the top of the bar
   const parent = barParent();
   let nav;
@@ -1948,7 +1949,7 @@ function setAssistOpen(open) {
 function setAssistMode(mode) {
   S.assist.mode = mode;
   try { localStorage.setItem('oxcad-mock-assist-mode', mode); } catch (e) { /* ignore */ }
-  setAssistOpen(true);
+  setAssistOpen(mode !== 'none');
 }
 
 // A request typed in the chat (or, in "follow" mode, given to the external agent).
@@ -2268,6 +2269,7 @@ const MENUS = {
     ['mock-load-bracket', t('mock.reset')],
     null,
     { head: t('assist.modeTitle') },
+    ['assist-none', t('assist.modeNoneLong'), '', S.assist.mode === 'none'],
     ['assist-chat', t('assist.modeChatLong'), '', S.assist.mode === 'chat'],
     ['assist-follow', t('assist.modeFollowLong'), '', S.assist.mode === 'follow'],
     ['assist-play', t('assist.simulateMenu')],
@@ -2381,6 +2383,7 @@ const ACTIONS = {
   // assistant
   'assist-toggle': () => setAssistOpen(!S.assist.open),
   'assist-open': () => setAssistOpen(true),
+  'assist-none': () => setAssistMode('none'),
   'assist-chat': () => setAssistMode('chat'),
   'assist-follow': () => setAssistMode('follow'),
   'assist-suggest': () => assistSend(t('assist.example')),
@@ -2741,7 +2744,8 @@ function start() {
     if (lg === 'fr' || lg === 'en') S.lang = lg;
     S.treeCollapsed = localStorage.getItem('oxcad-mock-tree') === 'folded';
     S.assist.open = localStorage.getItem('oxcad-mock-assist') === 'open';
-    if (localStorage.getItem('oxcad-mock-assist-mode') === 'follow') S.assist.mode = 'follow';
+    const am = localStorage.getItem('oxcad-mock-assist-mode');
+    if (am === 'follow' || am === 'chat') S.assist.mode = am;
     const ah = Number(localStorage.getItem('oxcad-mock-assist-h'));
     if (ah >= 120 && ah <= 2000) S.assist.h = ah;
   } catch (e) { /* ignore */ }

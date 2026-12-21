@@ -556,3 +556,6 @@ input.num { text-align: right; font-variant-numeric: tabular-nums; }
   .toasts { right: 288px; }
   .sb-mouse { display: none; }
 }
+
+/* décision C (21/12) : pas de zone d'assistant en v1 */
+#work.assist-none #assist-box, #work.assist-none #assist-split { display: none; }
