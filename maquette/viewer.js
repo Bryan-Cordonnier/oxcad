@@ -269,6 +269,26 @@ const Viewer = (() => {
     fit();
   }
 
+  // Where some faces are on screen: middle of their bounding box, in pixels
+  // from the top-left corner of the view. null if none of them is drawn.
+  // Used to open the floating settings window next to what is edited.
+  function screenPos(names) {
+    if (!ok || !names || !names.length) return null;
+    const wanted = new Set(names);
+    const box = new THREE.Box3();
+    let any = false;
+    for (const e of entries) {
+      if (!wanted.has(e.face.name)) continue;
+      if (!e.mesh.geometry.boundingBox) e.mesh.geometry.computeBoundingBox();
+      box.union(e.mesh.geometry.boundingBox.clone().applyMatrix4(e.mesh.matrixWorld));
+      any = true;
+    }
+    if (!any) return null;
+    const c = box.getCenter(new THREE.Vector3()).project(camera);
+    if (c.z > 1) return null; // behind the camera
+    return { x: (c.x + 1) / 2 * container.clientWidth, y: (1 - c.y) / 2 * container.clientHeight };
+  }
+
   // ---------------------------------------------------------------- mouse
 
   function pick(clientX, clientY) {
@@ -387,7 +407,7 @@ const Viewer = (() => {
   }
 
   return {
-    init, setModel, setSelection, setFeatureFaces, setView, fit, setEdges, getEdges,
+    init, setModel, setSelection, setFeatureFaces, setView, fit, setEdges, getEdges, screenPos,
     isReady: () => ok,
   };
 })();

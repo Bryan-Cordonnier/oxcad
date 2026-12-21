@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Oxcad — maquette de l'interface (v2)</title>
+  <title>Oxcad — maquette de l'interface (v3)</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body data-theme="dark">
@@ -50,6 +50,8 @@
 <div id="work" class="screen hidden">
   <header class="topbar">
     <button class="brand small-brand" data-action="go-home" data-i18n-title="top.home"><span class="brand-mark">Ox</span></button>
+    <button class="icon-btn" id="btn-tree" data-action="tree-collapse" data-i18n-title="tree.toggle">
+      <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M5.5 8h1.5M5.5 11h1.5M5.5 14h1.5"/></svg></button>
     <button class="menu-btn" data-action="menu" data-menu="file" data-i18n="top.file"></button>
     <span class="tb-sep"></span>
     <button class="icon-btn" id="btn-undo" data-action="undo" data-i18n-title="top.undo">
@@ -64,22 +66,24 @@
     <button class="menu-btn mock-btn" data-action="menu" data-menu="mock" data-i18n-title="top.mockTip"><span data-i18n="top.mock"></span> ▾</button>
   </header>
 
-  <nav class="cmdbar">
-    <div class="cmd-tabs" id="cmd-tabs"></div>
-    <div class="cmd-tools" id="cmd-tools"></div>
-  </nav>
-
   <main class="work-main">
-    <aside class="pane tree-pane">
-      <div class="pane-head" data-i18n="tree.title"></div>
-      <div id="tree" class="tree"></div>
+    <!-- left: the feature tree (vertical); in layout R3 the settings replace it while editing -->
+    <aside class="pane left-pane" id="left-pane">
+      <div class="tree-box" id="tree-box">
+        <div class="pane-head"><span data-i18n="tree.title"></span><span class="spacer"></span>
+          <button class="icon-btn small-ic" data-action="tree-collapse" data-i18n-title="tree.hide">
+            <svg class="ic" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button></div>
+        <div id="tree" class="tree"></div>
+      </div>
+      <div class="host host-left" id="host-left"></div>
     </aside>
 
-    <aside class="pane panel-pane">
-      <div id="panel" class="panel"></div>
-    </aside>
+    <!-- centre: 3D view, with the settings band above (R1) or below (R2), or floating (R4) -->
+    <section class="center" id="center">
+      <!-- #panel (the settings) is moved by app.js into the host of the chosen layout -->
+      <div class="host host-band host-top" id="host-top"><div id="panel" class="panel"></div></div>
 
-    <section class="viewport" id="viewport">
+      <section class="viewport" id="viewport">
       <div class="view-bar">
         <button class="icon-btn" data-action="view" data-view="iso" data-i18n-title="view.iso">
           <svg class="ic" viewBox="0 0 24 24"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg></button>
@@ -99,7 +103,14 @@
       <div id="sel-card" class="sel-card hidden"></div>
       <div id="view-empty" class="view-empty hidden"></div>
       <div id="view-nogl" class="view-empty hidden"><div class="empty-box"><p data-i18n="view.noGl"></p></div></div>
+      </section>
+
+      <div class="host host-band host-bottom" id="host-bottom"></div>
+      <div class="host host-float" id="host-float"></div>
     </section>
+
+    <!-- right: the tools, always visible -->
+    <nav class="tool-rail" id="tool-rail"></nav>
   </main>
 
   <footer class="statusbar" id="statusbar"></footer>

@@ -3,7 +3,7 @@
 // leaks of the part text (references, field names, internal names).
 // Usage (from the repository root):  node maquette/verif/smoke.js maquette fr
 //                                    node maquette/verif/smoke.js maquette en
-// Not run by its author (node was not allowed on that machine): to run first.
+// Not run by its authors (node was not allowed on their machine, v2 nor v3): to run first.
 'use strict';
 const fs = require('fs');
 const vm = require('vm');
@@ -149,6 +149,22 @@ run('menus', `toggleMenu({ dataset: { menu: 'file' }, getBoundingClientRect: () 
 run('lang', `setLang(S.lang === 'fr' ? 'en' : 'fr'); setLang(${JSON.stringify(LANG)}); 1`);
 run('new part', `openNewPartDialog(); document.querySelector('#np-name').value = 'Support'; createPart(true); 1`);
 check('empty part ok', run('ep', 'S.model.ok && S.model.faces.length === 0'));
+// v3: tool rail, the four settings layouts, ✓ / ✗ of an existing feature, folded tree
+run('reopen', 'openBracket(); 1');
+check('rail drawn', run('rl', 'document.querySelector("#tool-rail").innerHTML.includes(\'data-tool="fillet"\')'));
+check('at rest: no settings', run('rest', 'S.panelMode === "none" && document.querySelector("#panel").innerHTML === ""'));
+run('layouts', `for (const id of ['r2', 'r3', 'r4', 'r1']) {
+  setLayout(id); selectFeature('leg_holes'); renderPanel(); selectFeature('@params'); startCreate('fillet'); cancelCreate();
+  openProps(); ACTIONS['panel-close'](); S.panelMode = 'measure'; renderPanel(); selectFeature(null);
+} 1`);
+check('layout kept', run('lk', 'S.layout === "r1" && localStorage.getItem("oxcad-mock-layout") === "r1"'));
+run('revert', `selectFeature('inner_round'); setFieldValue('radius', '7'); ACTIONS['edit-revert'](); 1`);
+check('✗ restores the feature', run('rv', '/radius: inner_r\\s*\\n/.test(S.text) && S.panelMode === "none" && S.model.ok'));
+run('done', `selectFeature('soft_edges'); setFieldValue('distance', '0.7'); ACTIONS['edit-done'](); 1`);
+check('✓ keeps the change', run('dn', '/distance: 0.7/.test(S.text) && S.panelMode === "none"'));
+run('rail+tree', `ACTIONS['rail-icons'](); ACTIONS['rail-labels'](); ACTIONS['tree-collapse'](); ACTIONS['tree-collapse'](); 1`);
+check('tree open again', run('tr', '!S.treeCollapsed'));
+
 run('home', `showScreen('home'); ACTIONS['toggle-project']({ dataset: { id: 'bracket' } }); 1`);
 
 // ------------------------------------------------------------ visible text checks
@@ -168,7 +184,7 @@ const FORBIDDEN = [
   /\bsoft_edges\b/, /\bfillet1\b/, /\bhole1\b/, /\bextrude1\b/, /\bcarve1\b/, /\brib(_profile)?\b/, /\bbase\b/, /\bprofile\b/,
   /\bexport_bodies\b/, /\bE0\d{3}\b/, /\bW0\d{3}\b/, /\b(one_side|two_sides|through_next|heat_insert|clearance)\b/,
   /\bmain\b/, /\{\w+\}/, /\bparams\s*\{/, /\bradius:/, /\.part\b/, /\bpart "/, /\bundefined\b/, /\bNaN\b/, /\[object /,
-  /\b(err|field|enum|tool|face|edge|kind|auto|grp|props|status|sel|create|export|view|part|params|tree|menu|mock|top|home|new|toast|measure|points|choice|hole|sketch|agent|prop|bodies|body|plane|facetype|ref|param|panel|chip|ctx|del|sum|tab|warn|hint|common|date)\.[a-zA-Z0-9_]+/,
+  /\b(err|field|enum|tool|face|edge|kind|auto|grp|props|status|sel|create|export|view|part|params|tree|menu|mock|top|home|new|toast|measure|points|choice|hole|sketch|agent|prop|bodies|body|plane|facetype|ref|param|panel|chip|ctx|del|sum|tab|warn|hint|common|date|layout|rail|edit)\.[a-zA-Z0-9_]+/,
 ];
 const leaks = new Map();
 for (const [kind, name, s] of shown) {

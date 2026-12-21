@@ -1,4 +1,4 @@
-// Oxcad mock-up v2 — user interface logic.
+// Oxcad mock-up v3 — user interface logic.
 //
 // The part text stays the file format and the door for the AI, but it is
 // never shown: every value, face, edge and feature is displayed in plain
@@ -6,6 +6,12 @@
 // Code and identifiers in English; every displayed string goes through t()
 // (see i18n.js). After each edit the text is parsed again and the tree,
 // panel, 3D view and status bar are derived from it.
+//
+// v3 layout: feature tree on the left (vertical, can be folded), 3D view in
+// the middle, tool rail on the right (always visible). The settings panel
+// (#panel) only exists while something is edited, and is moved into one of
+// four hosts depending on the layout chosen in the Mock-up menu (S.layout):
+// r1 band above the view, r2 band below, r3 in place of the tree, r4 floating.
 'use strict';
 
 // ------------------------------------------------------------------ data
@@ -262,9 +268,15 @@ const S = {
   lastGood: null,
   history: [],
   future: [],
-  tab: 'features',
+  layout: 'r1',        // where the settings go while editing: r1 | r2 | r3 | r4 (see applyLayout)
+  railIcons: false,    // tool rail: icons only (true) or icons with a short label
+  treeCollapsed: false,
+  editStart: null,     // text when the current edit was opened (✗ goes back to it)
+  revertedAt: 0,       // time of the last ✗: a number typed just before is then dropped
+  floatPos: null,      // floating window position (layout r4), in pixels in the centre area
+  floatKey: null,      // what the floating window was placed for
   selectedFeature: null, // internal name, or @part / @params / @bodies / @body:<name>
-  panelMode: 'none', // none | feature | create | measure | props
+  panelMode: 'none', // none | feature | create | measure | props ("none" = at rest, no settings shown)
   creating: null,
   choice: null,
   activeSel: null, // field key waiting for a click in the 3D view
@@ -753,24 +765,42 @@ function renderStatus() {
     <span class="agent-ind ${S.agentConnected ? 'on' : 'off'}" title="${esc(t(S.agentConnected ? 'agent.onTip' : 'agent.offTip'))}"><span class="dot"></span>${esc(t(S.agentConnected ? 'agent.on' : 'agent.off'))}</span>`;
 }
 
-// ------------------------------------------------------------------ command bar
+// ------------------------------------------------------------------ tool rail (right, always visible)
 
-function renderCmdbar() {
-  $('#cmd-tabs').innerHTML = Object.keys(TOOLBAR).map(k =>
-    `<button class="cmd-tab ${S.tab === k ? 'active' : ''}" data-action="tab" data-tab="${k}">${esc(t('tab.' + k))}</button>`).join('');
-  $('#cmd-tools').innerHTML = TOOLBAR[S.tab].map(b => {
-    if (b.sep) return '<span class="cmd-sep"></span>';
-    const later = b.act === 'later';
-    return `<button class="tool ${later ? 'later' : ''}" data-action="tool" data-tool="${b.id}" data-act="${b.act}"
-      title="${esc(t('tool.' + b.id + '.tip'))}${later ? ' — ' + esc(t('common.later')) : ''}">
-      ${icon(b.icon)}<span>${esc(t('tool.' + b.id))}</span></button>`;
-  }).join('');
+// Short label under the icon; the full name and the explanation are in the tooltip.
+function toolShort(id) {
+  const k = 'tool.' + id + '.short';
+  const s = t(k);
+  return s === k ? t('tool.' + id) : s;
+}
+
+// The tool whose settings are open, lit in the rail.
+function activeTool() {
+  if (S.panelMode === 'create' && S.creating) return S.creating.kind === 'combine' ? (S.creating.values.op || 'union') : S.creating.kind;
+  if (S.panelMode === 'measure') return 'measure';
+  if (S.panelMode === 'props') return 'props';
+  return null;
+}
+
+function renderRail() {
+  const act = activeTool();
+  $('#tool-rail').innerHTML = Object.keys(TOOLBAR).map(k =>
+    `<div class="rail-group"><div class="rail-title">${esc(t('tab.' + k))}</div><div class="rail-tools">` +
+    TOOLBAR[k].filter(b => !b.sep).map(b => {
+      const later = b.act === 'later';
+      const fmtBtn = b.icon === 'export'; // STL / 3MF / STEP: same icon, the label tells them apart
+      const tip = t('tool.' + b.id) + ' — ' + t('tool.' + b.id + '.tip') + (later ? ' (' + t('common.later') + ')' : '');
+      return `<button class="tool ${later ? 'later' : ''} ${fmtBtn ? 'fmt' : ''} ${b.id === act ? 'active' : ''}" data-action="tool" data-tool="${b.id}" data-act="${b.act}" title="${esc(tip)}">
+        ${icon(b.icon)}<span>${esc(toolShort(b.id))}</span></button>`;
+    }).join('') + '</div></div>').join('');
 }
 
 function onTool(btn) {
   const id = btn.dataset.tool, act = btn.dataset.act;
   if (act === 'later') { toast(t('toast.later', { tool: t('tool.' + id) })); return; }
   if (act === 'mock') { toast(t('toast.notInMockup', { tool: t('tool.' + id) })); return; }
+  // second click on Measure / Part properties: closes them
+  if ((act === 'measure' || act === 'props') && activeTool() === id) { ACTIONS['panel-close'](); return; }
   if (act === 'create') startCreate(id);
   else if (act === 'combine') startCreate('combine', { op: id });
   else if (act === 'measure') { S.panelMode = 'measure'; S.creating = null; S.activeSel = null; renderPanel(); }
@@ -843,9 +873,12 @@ function renderTree() {
   if (ren) { ren.focus(); ren.select(); }
 }
 
+// Opens the settings of a feature (or of @part / @params / @bodies);
+// selectFeature(null) closes the settings: back to rest.
 function selectFeature(name) {
   S.selectedFeature = name;
   S.panelMode = name ? 'feature' : 'none';
+  S.editStart = name ? S.text : null;
   S.creating = null;
   S.choice = null;
   S.activeSel = null;
@@ -1049,10 +1082,104 @@ function holeInfo(values) {
   return `<div class="info-row">${icon('hole', 'tiny')}${esc(forced ? t('hole.forced', { d: shownValue(forced) }) : t('hole.table', { d: fmt(row[fit]), fit: enumLabel('fit', fit) }))}</div>`;
 }
 
-// ------------------------------------------------------------------ panel: pages
+// ------------------------------------------------------------------ layout of the settings (v3)
+
+const LAYOUTS = ['r1', 'r2', 'r3', 'r4'];
+const HOSTS = { r1: '#host-top', r2: '#host-bottom', r3: '#host-left', r4: '#host-float' };
+
+// "Editing" = some settings are open. At rest only the tree, the 3D view
+// and the tool rail are visible.
+function isEditing() {
+  return S.panelMode !== 'none';
+}
+
+// Classes read by the CSS, and the panel moved into the host of the layout.
+function applyLayout() {
+  const work = $('#work');
+  const editing = isEditing();
+  work.dataset.layout = S.layout;
+  work.classList.toggle('editing', editing);
+  work.classList.toggle('tree-collapsed', S.treeCollapsed);
+  work.classList.toggle('rail-icons', S.railIcons);
+  $('#btn-tree').classList.toggle('active', !S.treeCollapsed);
+  const host = $(HOSTS[S.layout] || HOSTS.r1);
+  const panel = $('#panel');
+  if (panel.parentNode !== host) host.appendChild(panel);
+  if (!editing) S.floatKey = null;
+}
+
+function setLayout(id) {
+  if (!LAYOUTS.includes(id)) return;
+  S.layout = id;
+  S.floatKey = null;
+  try { localStorage.setItem('oxcad-mock-layout', id); } catch (e) { /* ignore */ }
+  renderPanel();
+  toast(t('layout.changed', { name: t('layout.' + id) }) + (isEditing() ? '' : ' ' + t('layout.openOne')));
+}
+
+function setRailIcons(on) {
+  S.railIcons = on;
+  try { localStorage.setItem('oxcad-mock-rail', on ? 'icons' : 'labels'); } catch (e) { /* ignore */ }
+  applyLayout();
+}
+
+function toggleTree() {
+  S.treeCollapsed = !S.treeCollapsed;
+  try { localStorage.setItem('oxcad-mock-tree', S.treeCollapsed ? 'folded' : 'open'); } catch (e) { /* ignore */ }
+  applyLayout();
+}
+
+// --- floating window (r4): opened next to what is edited, then movable
+
+function editKey() {
+  if (S.panelMode === 'create' && S.creating) return 'create:' + S.creating.name;
+  return S.panelMode + ':' + (S.selectedFeature || '');
+}
+
+function floatTargetFaces() {
+  if (S.panelMode === 'create' && S.creating) {
+    const v = S.creating.values;
+    if (v.face) return [v.face.trim()];
+    const m = /^edge_between\(\s*(\w+\.side\(\w+\))\s*,\s*(\w+\.side\(\w+\))\s*\)$/.exec((v.edges || '').trim());
+    if (m) return [m[1], m[2]];
+    return S.selectedFaces;
+  }
+  if (S.panelMode === 'feature') {
+    const own = featureFaceNames();
+    if (own.length) return own;
+  }
+  return S.selectedFaces;
+}
+
+function placeFloat() {
+  if (S.layout !== 'r4' || !isEditing()) return;
+  const host = $('#host-float'), center = $('#center');
+  const W = center.clientWidth || 1000, H = center.clientHeight || 700;
+  const w = host.offsetWidth || 340, h = host.offsetHeight || 320;
+  const key = editKey();
+  if (key !== S.floatKey || !S.floatPos) {
+    // a new edit: next to its faces (right of them if there is room, else left)
+    S.floatKey = key;
+    const p = S.viewerReady ? Viewer.screenPos(floatTargetFaces()) : null;
+    let x = 16, y = 56;
+    if (p) {
+      x = p.x + 70 + w <= W - 8 ? p.x + 70 : p.x - 70 - w;
+      y = p.y - h / 3;
+    }
+    S.floatPos = { x, y };
+  }
+  const x = Math.max(8, Math.min(S.floatPos.x, W - w - 8));
+  const y = Math.max(8, Math.min(S.floatPos.y, H - h - 8));
+  host.style.left = Math.round(x) + 'px';
+  host.style.top = Math.round(y) + 'px';
+}
+
+// ------------------------------------------------------------------ panel: render
 
 function renderPanel() {
   if (S.screen !== 'work') return;
+  applyLayout();
+  renderRail();
   const el = $('#panel');
   const active = document.activeElement;
   const focusKey = active && el.contains(active) && active.dataset ? active.dataset.key : null;
@@ -1062,23 +1189,42 @@ function renderPanel() {
     case 'create': html = panelCreate(); break;
     case 'measure': html = panelMeasure(); break;
     case 'props': html = panelProps(); break;
-    default: html = panelEmpty();
+    default: html = ''; // at rest: no settings
   }
   el.innerHTML = html;
+  placeFloat();
   if (focusKey) {
     const inp = el.querySelector(`[data-key="${CSS.escape(focusKey)}"]`);
     if (inp) inp.focus();
   }
 }
 
-function panelHeader(ic, title, sub, extraHtml) {
-  return `<div class="panel-head">${icon(ic, 'head-ic')}<div class="panel-title"><div class="panel-kind">${esc(title)}</div>
-    ${sub ? `<div class="panel-sub">${esc(sub)}</div>` : ''}</div>${extraHtml || ''}</div>`;
+// Top of the panel: icon, title, then the ✓ ✗ buttons. In the horizontal
+// bands (r1, r2) the CSS puts the ✓ ✗ at the far end of the band.
+function panelHeader(ic, title, sub, chipHtml, okHtml) {
+  return `<div class="panel-top"><div class="panel-head">${icon(ic, 'head-ic')}<div class="panel-title"><div class="panel-kind">${esc(title)}</div>
+    ${sub ? `<div class="panel-sub">${esc(sub)}</div>` : ''}</div>${chipHtml || ''}</div>${okHtml || ''}</div>`;
 }
-const closeBtn = () => `<div class="ok-cancel"><button class="icon-btn cancel" data-action="panel-close" title="${esc(t('common.close'))}">${icon('close')}</button></div>`;
+
+// create: ✓ add / ✗ drop.  edit: ✓ done / ✗ undo the changes made since opening.
+// close: only ✕ (pages that change nothing: Bodies, Measure, Part properties).
+function okBar(kind) {
+  if (kind === 'create') {
+    return `<div class="panel-ok"><button class="icon-btn ok" data-action="create-ok" title="${esc(t('create.ok'))}">${icon('check')}</button>
+      <button class="icon-btn cancel" data-action="create-cancel" title="${esc(t('create.cancel'))}">${icon('close')}</button></div>`;
+  }
+  if (kind === 'edit') {
+    const changed = S.editStart !== null && S.editStart !== S.text;
+    return `<div class="panel-ok"><button class="icon-btn ok" data-action="edit-done" title="${esc(t('edit.done'))}">${icon('check')}</button>
+      <button class="icon-btn cancel" data-action="edit-revert" title="${esc(t(changed ? 'edit.revert' : 'edit.nothing'))}">${icon('close')}</button></div>`;
+  }
+  return `<div class="panel-ok"><button class="icon-btn" data-action="panel-close" title="${esc(t('common.close'))}">${icon('close')}</button></div>`;
+}
+
+// ------------------------------------------------------------------ panel: pages
 
 function panelEmpty() {
-  return `${panelHeader('part', t('panel.title'), '')}
+  return `${panelHeader('part', t('panel.title'), '', '', okBar('close'))}
     <div class="panel-body empty">
       <p>${esc(t('panel.emptyText'))}</p>
       <ul class="tips">
@@ -1097,7 +1243,7 @@ function panelForSelection() {
   if (!f) return panelEmpty();
   const info = S.model && S.model.info[f.name];
   const chip = info && info.status === 'error' ? `<span class="chip err">${esc(t('chip.error'))}</span>` : info && info.status === 'warn' ? `<span class="chip warn">${esc(t('chip.warn'))}</span>` : '';
-  let html = panelHeader(KIND_ICON[f.kind] || 'part', displayName(f), f.fields.label ? kindLabel(f.kind, (f.fields.op || '').trim()) : '', chip);
+  let html = panelHeader(KIND_ICON[f.kind] || 'part', displayName(f), f.fields.label ? kindLabel(f.kind, (f.fields.op || '').trim()) : '', chip, okBar('edit'));
   html += `<div class="panel-actions">
     <button class="btn small" data-action="ctx-rename" data-id="${esc(f.name)}">${esc(t('ctx.rename'))}</button>
     <button class="btn small" data-action="ctx-delete" data-id="${esc(f.name)}">${esc(t('ctx.delete'))}</button>
@@ -1124,7 +1270,7 @@ function panelForSelection() {
 
 function panelParams() {
   const d = S.doc;
-  let html = panelHeader('params', t('params.title'), '');
+  let html = panelHeader('params', t('params.title'), '', '', okBar('edit'));
   html += `<div class="panel-body"><p class="muted small">${esc(t('params.explain'))}</p><div class="param-list">`;
   for (const p of d.params) {
     const users = PartDoc.paramUsers(d, p.name);
@@ -1152,7 +1298,7 @@ function panelPart() {
   const mat = (d.props.material || 'PLA').trim();
   const exp = (d.props.export_bodies || 'ask').trim();
   const opt = (v, cur, label) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
-  let html = panelHeader('part', t('part.title'), d.name || '');
+  let html = panelHeader('part', t('part.title'), d.name || '', '', okBar('edit'));
   html += `<div class="panel-body"><fieldset class="grp"><legend>${esc(t('grp.part'))}</legend>
     <div class="field"><label class="field-label">${esc(t('part.name'))}</label><div class="field-input"><input data-key="partname" value="${esc(d.name || '')}"></div></div>
     <div class="field"><label class="field-label">${esc(t('part.material'))}</label><div class="field-input"><select data-key="prop:material">${Object.keys(PartModel.MATERIALS).map(k => opt(k, mat, `${k} (${fmt(PartModel.MATERIALS[k])} g/cm³)`)).join('')}</select></div></div>
@@ -1171,7 +1317,7 @@ function panelPart() {
 function panelBodies() {
   const shown = shownModel();
   const bodies = shown ? shown.bodies : [];
-  let html = panelHeader('bodies', t('bodies.title'), '');
+  let html = panelHeader('bodies', t('bodies.title'), '', '', okBar('close'));
   html += `<div class="panel-body"><p class="muted small">${esc(t('bodies.explain'))}</p>`;
   for (const b of bodies) {
     html += `<div class="body-card ${S.selectedFeature === '@body:' + b.name ? 'selected' : ''}" data-action="tree-select" data-id="@body:${esc(b.name)}">
@@ -1244,9 +1390,7 @@ function creatingLabel(c) {
 
 function panelCreate() {
   const c = S.creating;
-  let html = panelHeader(KIND_ICON[c.kind] || 'part', creatingLabel(c), t('create.sub'),
-    `<div class="ok-cancel"><button class="icon-btn ok" data-action="create-ok" title="${esc(t('create.ok'))}">${icon('check')}</button>
-     <button class="icon-btn cancel" data-action="create-cancel" title="${esc(t('create.cancel'))}">${icon('close')}</button></div>`);
+  let html = panelHeader(KIND_ICON[c.kind] || 'part', creatingLabel(c), t('create.sub'), '', okBar('create'));
   html += `<div class="panel-body"><p class="muted small">${esc(t('create.explain'))}</p>`;
   if (c.error) html += `<div class="err-box">${icon('error', 'tiny')}${esc(c.error)}</div>`;
   if (c.kind === 'combine') html += `<p class="muted small">${esc(t('create.combineExplain.' + c.values.op))}</p>`;
@@ -1326,7 +1470,7 @@ function measureFaces(a, b) {
 function panelMeasure() {
   const shown = shownModel();
   const faces = S.selectedFaces.map(n => shown && shown.faces.find(f => f.name === n)).filter(Boolean);
-  let html = panelHeader('measure', t('measure.title'), '', closeBtn());
+  let html = panelHeader('measure', t('measure.title'), '', '', okBar('close'));
   html += `<div class="panel-body"><p class="muted small">${esc(t('measure.explain'))}</p>`;
   for (const f of faces) html += `<div class="measure-face"><b>${esc(refLabel(f.name))}</b><div class="muted small">${esc(faceTypeLabel(f))}</div></div>`;
   if (faces.length === 2) html += `<div class="measure-result">${esc(measureFaces(faces[0], faces[1]))}</div>`;
@@ -1336,7 +1480,7 @@ function panelMeasure() {
 
 function panelProps() {
   const m = shownModel();
-  let html = panelHeader('mass', t('props.title'), S.doc && S.doc.name ? S.doc.name : '', closeBtn());
+  let html = panelHeader('mass', t('props.title'), S.doc && S.doc.name ? S.doc.name : '', '', okBar('close'));
   html += '<div class="panel-body">';
   if (!m) return html + '</div>';
   const mass = m.bodies.reduce((a, b) => a + b.mass, 0);
@@ -1705,6 +1849,13 @@ const MENUS = {
     ['agent-toggle', S.agentConnected ? t('mock.agentOff') : t('mock.agentOn')],
     null,
     ['mock-load-bracket', t('mock.reset')],
+    null,
+    { head: t('layout.title') },
+    ...LAYOUTS.map(id => ['layout-' + id, t('layout.' + id), '', S.layout === id]),
+    null,
+    { head: t('rail.title') },
+    ['rail-labels', t('rail.labels'), '', !S.railIcons],
+    ['rail-icons', t('rail.icons'), '', S.railIcons],
   ],
 };
 
@@ -1713,9 +1864,13 @@ function toggleMenu(btn) {
   const name = btn.dataset.menu;
   if (!menu.classList.contains('hidden') && menu.dataset.menu === name) { closeMenus(); return; }
   menu.dataset.menu = name;
-  menu.innerHTML = (name === 'mock' ? `<div class="menu-note">${esc(t('mock.note'))}</div>` : '') + MENUS[name]().map(it => it
-    ? `<button data-action="${it[0]}">${esc(it[1])}${it[2] ? `<kbd>${esc(it[2])}</kbd>` : ''}</button>`
-    : '<div class="menu-sep"></div>').join('');
+  // item: [action, label, shortcut, checked?] · { head } = small title · null = separator
+  menu.innerHTML = (name === 'mock' ? `<div class="menu-note">${esc(t('mock.note'))}</div>` : '') + MENUS[name]().map(it => {
+    if (!it) return '<div class="menu-sep"></div>';
+    if (it.head) return `<div class="menu-head">${esc(it.head)}</div>`;
+    const check = it.length > 3 ? `<span class="menu-check">${it[3] ? icon('check', 'tiny') : ''}</span>` : '';
+    return `<button data-action="${it[0]}"><span class="menu-label">${check}${esc(it[1])}</span>${it[2] ? `<kbd>${esc(it[2])}</kbd>` : ''}</button>`;
+  }).join('');
   const r = btn.getBoundingClientRect();
   menu.style.top = (r.bottom + 4) + 'px';
   if (name === 'mock') { menu.style.left = 'auto'; menu.style.right = (window.innerWidth - r.right) + 'px'; }
@@ -1744,7 +1899,6 @@ function setLang(lang) {
   $$('[data-i18n-title]').forEach(el => { el.title = t(el.dataset.i18nTitle); });
   $$('.lang-btn').forEach(b => { b.textContent = lang === 'fr' ? 'EN' : 'FR'; b.title = t('top.lang'); });
   setTheme(S.theme);
-  renderCmdbar();
   if (S.screen === 'home') renderHome();
   else renderAll();
 }
@@ -1783,7 +1937,25 @@ const ACTIONS = {
   'theme': () => setTheme(S.theme === 'dark' ? 'light' : 'dark'),
   'lang': () => setLang(S.lang === 'fr' ? 'en' : 'fr'),
   'menu': el => toggleMenu(el),
-  'tab': el => { S.tab = el.dataset.tab; renderCmdbar(); },
+  'tree-collapse': () => toggleTree(),
+  'layout-r1': () => setLayout('r1'),
+  'layout-r2': () => setLayout('r2'),
+  'layout-r3': () => setLayout('r3'),
+  'layout-r4': () => setLayout('r4'),
+  'rail-labels': () => setRailIcons(false),
+  'rail-icons': () => setRailIcons(true),
+  // ✓ of an existing feature: the changes are already applied, just close
+  'edit-done': () => selectFeature(null),
+  // ✗ of an existing feature: back to the text it had when opened (Ctrl+Z brings the changes back)
+  'edit-revert': () => {
+    const back = S.editStart;
+    S.revertedAt = performance.now();
+    if (back !== null && back !== S.text) {
+      setText(back);
+      toast(t('edit.reverted'), 'ok');
+    }
+    selectFeature(null);
+  },
   'tool': el => onTool(el),
   'tree-select': (el, e) => {
     e.preventDefault();
@@ -1865,8 +2037,6 @@ const ACTIONS = {
     S.proposal = null;
     if (!featureByName('rib')) setText(PartDoc.insertBlock(S.text, ribBlock(true)).text);
     else apply(PartDoc.setField(S.text, 'rib', 'body', 'new "Renfort"'));
-    S.tab = 'export';
-    renderCmdbar();
     openExport('STL', { ask: true });
   },
   'mock-error': () => {
@@ -1874,6 +2044,7 @@ const ACTIONS = {
     if (!featureByName('inner_round')) { toast(t('mock.needBracket'), 'err'); return; }
     S.selectedFeature = 'inner_round';
     S.panelMode = 'feature';
+    S.editStart = S.text;
     apply(PartDoc.setField(S.text, 'inner_round', 'radius', '50'));
   },
   'mock-load-bracket': () => { closeMenus(); openBracket(); },
@@ -1968,12 +2139,35 @@ function bindEvents() {
     // number is still written, to the feature it was typed for.
     const feat = S.panelMode === 'feature' ? S.selectedFeature : null;
     const key = el.dataset.key;
+    const typedAt = performance.now();
     setTimeout(() => {
       if (el.isConnected) { commitPanelInput(el); return; }
+      // the panel was closed with ✗ just after typing: the typed number is dropped too
+      if (S.revertedAt >= typedAt) return;
       const copy = { dataset: { key }, value: el.value, tagName: 'INPUT' };
       if (/^(param|pname):/.test(key)) commitPanelInput(copy);
       else if (feat && key.startsWith('field:') && featureByName(feat)) commitPanelInput(copy, feat);
     }, 120);
+  });
+
+  // floating settings window (layout r4): dragged by its title
+  const floatHost = $('#host-float');
+  floatHost.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || !e.target.closest('.panel-top') || e.target.closest('button, input, select, a')) return;
+    e.preventDefault();
+    const start = { mx: e.clientX, my: e.clientY, x: floatHost.offsetLeft, y: floatHost.offsetTop };
+    const move = ev => {
+      S.floatPos = { x: start.x + ev.clientX - start.mx, y: start.y + ev.clientY - start.my };
+      placeFloat();
+    };
+    const up = () => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      floatHost.classList.remove('dragging');
+    };
+    floatHost.classList.add('dragging');
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
   });
 
   // export dialog radio buttons, new part dialog
@@ -1997,7 +2191,10 @@ function bindEvents() {
       closeMenus();
       if (S.activeSel) { S.activeSel = null; S.pendingEdge = []; renderPanel(); return; }
       if (S.panelMode === 'create') { cancelCreate(); return; }
-      if (!inField) ACTIONS['clear-selection']();
+      if (inField) return;
+      // first the faces selected in the view, then the open settings (= ✓)
+      if (S.selectedFaces.length) ACTIONS['clear-selection']();
+      else if (S.panelMode !== 'none') selectFeature(null);
       return;
     }
     if (isModalOpen()) {
@@ -2031,6 +2228,10 @@ function start() {
     if (th === 'light' || th === 'dark') S.theme = th;
     const lg = localStorage.getItem('oxcad-mock-lang');
     if (lg === 'fr' || lg === 'en') S.lang = lg;
+    const ly = localStorage.getItem('oxcad-mock-layout');
+    if (LAYOUTS.includes(ly)) S.layout = ly;
+    S.railIcons = localStorage.getItem('oxcad-mock-rail') === 'icons';
+    S.treeCollapsed = localStorage.getItem('oxcad-mock-tree') === 'folded';
   } catch (e) { /* ignore */ }
   bindEvents();
   setLang(S.lang);

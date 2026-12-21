@@ -1,6 +1,47 @@
-# Maquette de l'interface d'Oxcad — notes (v2, simplifiée)
+# Maquette de l'interface d'Oxcad — notes (v3 : nouvelle disposition)
 
-*21/12/2026, agent (Claude Opus 5.5). La v1 (commit a748ca4) était « beaucoup trop complexe » : elle montrait le texte de la pièce partout. La v2 garde le texte comme format de fichier et comme porte d'entrée de l'IA, mais **il n'apparaît plus nulle part à l'écran**.*
+*21/12/2026, agent (Claude Opus 5.5). La v1 (commit a748ca4) était « beaucoup trop complexe » : elle montrait le texte de la pièce partout. La v2 (69c06c7) garde le texte comme format de fichier et comme porte d'entrée de l'IA, mais **il n'apparaît plus nulle part à l'écran**. La v3 garde tout cela et change la **disposition** : l'arbre puis les réglages côte à côte prenaient presque la moitié de l'écran.*
+
+## v3 — la disposition
+
+- **En haut, une barre fine** : Accueil, bouton « arbre » (afficher / replier), Fichier, Annuler / Rétablir, projet › pièce, FR/EN, thème, menu « Maquette » (pointillés, démonstration). **Le ruban à onglets a disparu.**
+- **À gauche : l'arbre de construction, vertical.** Il se replie d'un clic (bouton ‹ dans son titre, ou bouton « arbre » de la barre du haut) : la vue 3D prend alors presque tout l'écran. Retenu d'une fois sur l'autre.
+- **Au centre : la vue 3D.**
+- **À droite : la barre d'outils, toujours visible**, en 5 groupes titrés (Esquisse, Fonctions, Morceaux, Évaluer, Exporter), deux colonnes d'icônes avec un libellé court ; nom complet et explication dans l'infobulle. L'outil en cours est allumé. Variante dans le menu Maquette : **icônes seules** (barre plus étroite, 84 px au lieu de 142 px ; STL/3MF/STEP gardent leur texte).
+- **Au repos** (rien en édition) : seuls l'arbre, la vue 3D et la barre d'outils. Les réglages n'apparaissent que pendant une édition : fonction ouverte depuis l'arbre ou par double-clic sur une face, nouvelle fonction, Paramètres, Pièce, Morceaux, Mesurer, Propriétés.
+- **Fermer les réglages** : ✓ ou ✗ au bout des réglages, ou Échap (hors d'un champ ; Échap enlève d'abord les faces sélectionnées).
+  - Nouvelle fonction : ✓ ajoute, ✗ abandonne (inchangé).
+  - Fonction existante (toujours modifiée en direct) : ✓ = terminé ; **✗ = nouveau** : revient à l'état d'ouverture et ferme (Ctrl+Z retrouve les changements).
+  - Morceaux, Mesurer, Propriétés : seulement ✕ (rien à valider).
+
+## v3 — les 4 dispositions des réglages (menu Maquette ▸ Disposition des réglages, retenue dans le navigateur)
+
+| | Où | Ce qui la distingue |
+|---|---|---|
+| **R1** | Bandeau horizontal **en haut** de la vue 3D | Champs en ligne (libellé au-dessus de la valeur), ✓ ✗ au bout à droite ; la vue 3D raccourcit un peu pendant l'édition. |
+| **R2** | Bandeau horizontal **en bas** de la vue 3D | Pareil, mais près de la barre d'état ; le haut de la vue (sélection, boutons de vue) reste libre. |
+| **R3** | **À la place de l'arbre**, colonne de gauche | Lecture verticale comme en v2, sans perdre de largeur en plus ; mais l'arbre disparaît pendant l'édition (✓ ou ✗ le ramène), même s'il était replié. |
+| **R4** | **Fenêtre flottante** au-dessus de la vue 3D | S'ouvre à côté des faces de la fonction modifiée (à droite si la place le permet, sinon à gauche), se déplace par son titre ; la vue 3D garde toute sa taille. |
+
+Défaut : R1. Tout marche dans les quatre (champs, sélection de faces dans la vue, choix « paramètre partout ou ici seulement », tableau des trous, Paramètres, Pièce, Morceaux, Mesurer, Propriétés).
+
+## v3 — à juger par Bryan
+
+1. **Laquelle des 4 dispositions** (R1 à R4) pour les réglages ? Essayer sur l'équerre : ouvrir Congé 1, Trous 1 (le tableau des trous est le cas le plus large), un nouveau Congé, et Paramètres.
+2. **Bandeau R1/R2 trop haut ?** Estimation (non mesurée) : environ 180 px pour Trous 1 (le tableau des trous), 90 px pour un Congé. La vue 3D se recadre à chaque ouverture/fermeture : gênant ou pas ?
+3. **R4** : la fenêtre doit-elle se replacer près de chaque nouvelle fonction ouverte (c'est le cas), ou rester là où on l'a posée ?
+4. **Barre d'outils** : libellés courts ou icônes seules ? Deux colonnes, ou une seule colonne plus haute (il faudrait alors faire défiler sur un portable) ?
+5. **✗ sur une fonction existante** = « revenir à l'état d'ouverture » : utile, ou un seul bouton « Fermer » suffit (Ctrl+Z restant le moyen de revenir) ?
+
+## v3 — fichiers touchés
+
+`index.html` (nouvelle structure : colonne gauche, centre avec 4 emplacements de réglages, barre d'outils droite), `app.js` (barre d'outils `renderRail`, `applyLayout` qui déplace `#panel` dans l'emplacement choisi, fenêtre flottante, ✓/✗ d'édition, repli de l'arbre, menu), `style.css`, `i18n.js` (textes FR/EN), `viewer.js` (`Viewer.screenPos` : position à l'écran des faces, pour R4), `verif/smoke.js` (scénarios v3 ajoutés).
+
+**Vérification : non exécutée.** Ni navigateur ni `node` autorisés sur cette machine (liste blanche). Code relu entièrement par moi ; `verif/smoke.js` complété (barre d'outils dessinée, repos sans réglages, les 4 dispositions sur fonction / paramètres / création / propriétés / mesure, ✗ qui restaure, ✓ qui garde, repli de l'arbre). **À lancer par Main** : `node maquette/verif/smoke.js maquette fr` puis `… en`. Le rendu visuel (CSS des bandeaux, fenêtre flottante) n'est vérifié par rien : à regarder dans Chrome.
+
+---
+
+*Ci-dessous : notes de la v2, toujours valables sauf la section « Écran de modélisation » (remplacée par la disposition v3 ci-dessus).*
 
 ## Ouvrir la maquette
 
@@ -38,7 +79,7 @@
 | `E0507 radius 50 too large… try radius: 46` | Congé 1 : Rayon de 50 mm trop grand : au plus 46 mm ici. — essayez 46 mm |
 | Compte rendu permanent en bas | **✓ Pièce reconstruite** dans la barre d'état ; clic = « Propriétés de la pièce » |
 
-## Écran de modélisation
+## Écran de modélisation (v2 — remplacé par la disposition v3, voir en haut)
 
 - **Barre du haut** : Accueil, Fichier, Annuler/Rétablir, projet › pièce, FR/EN, thème, menu « Maquette » (en pointillés, pour la démonstration seulement).
 - **Barre d'outils** à onglets : Esquisse, Fonctions, Morceaux, Évaluer, Exporter.
