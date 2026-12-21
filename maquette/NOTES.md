@@ -1,6 +1,46 @@
-# Maquette de l'interface d'Oxcad — notes (v3 : nouvelle disposition)
+# Maquette de l'interface d'Oxcad — notes (v4 : « une seule chose à la fois »)
 
-*21/12/2026, agent (Claude Opus 5.5). La v1 (commit a748ca4) était « beaucoup trop complexe » : elle montrait le texte de la pièce partout. La v2 (69c06c7) garde le texte comme format de fichier et comme porte d'entrée de l'IA, mais **il n'apparaît plus nulle part à l'écran**. La v3 garde tout cela et change la **disposition** : l'arbre puis les réglages côte à côte prenaient presque la moitié de l'écran.*
+*21/12/2026, agent (Claude Opus 5.5). La v1 (commit a748ca4) était « beaucoup trop complexe » : elle montrait le texte de la pièce partout. La v2 (69c06c7) garde le texte comme format de fichier et comme porte d'entrée de l'IA, mais **il n'apparaît plus nulle part à l'écran**. La v3 (ce013da, 961ea5e) changeait la disposition avec 4 essais R1 à R4. La v4 applique la disposition proposée par Bryan : les bandeaux prenaient trop de place, **on fait une seule chose à la fois**. Tout ce qui a été décidé avant reste (aucun code visible, mots humains, FR/EN, thèmes, accueil, vue 3D, sélection de face, mise à jour en direct, Morceaux, export).*
+
+## v4 — la disposition
+
+- **Barre du haut, fine** : Accueil (logo), Fichier, ⚙ Réglages d'Oxcad (langue, thème, unités, souris), Annuler / Rétablir, fil d'Ariane projet › pièce, FR/EN, thème. Plus le menu « Maquette » en pointillés (démonstration seulement). Plus de bouton « arbre ».
+- **À gauche, la colonne de la pièce** (260 px, repliable par ‹ en une bande de 34 px) :
+  - **en haut, l'arbre** : la pièce, **Matière** (clic → petit menu des matières : on change la matière ici), Morceaux, Paramètres, Origine et plans, puis les fonctions ;
+  - **en bas, l'assistant** : replié en une ligne « Assistant » tant qu'on ne s'en sert pas ; ouvert, il se glisse sous l'arbre, hauteur réglée par le **séparateur** (glisser), retenue dans le navigateur. Il s'ouvre aussi par « ● Assistant connecté » dans la barre d'état.
+    - **mode discussion** : on écrit une demande. Exemple joué : « Ajoute un congé de 3 mm sur les arêtes du haut ». L'assistant répond que la face du haut ne fait que 4 mm (3 mm sur les deux arêtes ne passe pas, au plus 2 mm chacune), arrondit l'arête extérieure du haut, propose l'intérieure à 1 mm ; **Congé 3 apparaît dans l'arbre** (surligné un instant), boutons « Ouvrir » et « Annuler (Ctrl+Z) ». C'est un vrai changement de la pièce (le moteur de la maquette le calcule).
+    - **mode suivi** : ce que fait l'agent externe branché (MCP), en lignes courtes horodatées (« Lit la pièce », « Regarde le haut : Face latérale 5 de Extrusion 1, 4 mm de large », « Ajoute Congé 3 », « Pièce reconstruite »), avec « Simuler » et « Interrompre ».
+    - Le choix entre les deux se fait dans **Maquette ▸ Assistant (à décider)**.
+- **Au centre : la vue 3D seule.**
+- **À droite, la barre d'action (300 px)**, la barre principale, **un niveau à la fois** :
+  - **Outils** (repos) : Esquisse (Nouvelle esquisse), Fonctions, Morceaux, Évaluer, Exporter ; icône + nom complet, explication dans l'infobulle ; bouton « Chercher / » en haut.
+  - **Esquisse** : seulement Ligne, Rectangle, Cercle, Arc, Cote, Relations, le plan, et **« Terminer l'esquisse »** en bas. (« Modifier l'esquisse » d'Esquisse 1 y mène aussi.)
+  - **Un outil d'esquisse** : seulement ses réglages (enchaîner les traits, coins arrondis, diamètre, type d'arc, relations), OK / Annuler en bas.
+  - **Une fonction ou un outil en cours** (nouvelle fonction, fonction modifiée, Paramètres, Pièce, Morceaux, Mesurer, Propriétés) : **seulement ses réglages**, avec en bas ✓ / ✗ (Ajouter / Annuler pour une nouvelle ; Terminé / Annuler les changements pour une existante ; Fermer pour ce qui ne change rien).
+  - **En haut de la barre, un fil de retour** : « ← Outils », « ← Esquisse », ou « ← Congé 1 » quand on a ouvert Mesurer par-dessus Congé 1. **Échap remonte d'un niveau** (outil d'esquisse → esquisse → outils ; fonction → outils ou esquisse ; une arête à moitié choisie est d'abord oubliée).
+  - Après ✓ d'une nouvelle fonction, on revient au niveau d'où l'on venait ; la fonction reste surlignée dans l'arbre et éclairée dans la vue.
+- **Recherche d'outil** : `/` (hors d'un champ) ou **Ctrl+K** (partout) ouvre une petite palette au-dessus de la vue : on tape « congé », « trou », « mesurer »… (accents facultatifs), flèches + Entrée. Elle donne aussi Paramètres, Matière, Réglages de la pièce, Assistant, et « Terminer l'esquisse » en esquisse. Elle appelle un outil sans remonter les niveaux.
+- **Sélection active pendant les réglages** : dès qu'une fonction ou un outil a un champ Face ou Arêtes (Trous, Congé, Chanfrein), ce champ est **actif tout de suite** (rose) : cliquer une face dans la vue le remplit ; pour une arête, deux faces voisines. Il **reste actif** : un autre clic remplace. Un clic sur le champ le désactive. Pendant ce temps le double-clic dans la vue n'ouvre pas une autre fonction.
+- **Bug v3 corrigé** : le double-clic sur une fonction de l'arbre ouvrait aussi le renommage. Maintenant **double-clic = modifier** ; **renommer = F2 ou clic droit ▸ Renommer** (ou le bouton Renommer en haut des réglages).
+- **Retiré** : le sélecteur R1–R4, les bandeaux haut/bas, la fenêtre flottante, la barre d'outils à icônes seules.
+
+## v4 — à juger par Bryan
+
+Essayer sur l'équerre (`index.html#bracket`) : Nouvelle esquisse → Ligne → Échap → Échap ; double-clic sur Congé 1, cliquer deux faces voisines dans la vue ; Trous 1 (le tableau des trous dans 300 px) ; `/` puis « cong » ; Matière dans l'arbre ; ouvrir l'Assistant et cliquer la suggestion ; Maquette ▸ Assistant ▸ Suivi.
+
+1. **Assistant : discussion ou suivi** (ou les deux, avec un petit bouton pour passer de l'un à l'autre) ?
+2. **« Paramètres » dans la barre du haut** : je l'ai compris comme les **réglages d'Oxcad** (⚙ : langue, thème, unités, souris), puisque les paramètres de la pièce sont dans l'arbre. Bon choix ? Et la **barre d'état** fine du bas (✓ Pièce reconstruite, sélection, matière, Enregistré, assistant), je l'ai gardée : à garder ?
+3. **Clic simple dans l'arbre** : il ouvre toujours les réglages (comme en v3 ; le double-clic aussi). Faut-il qu'un clic simple **sélectionne seulement** (faces éclairées) et que seul le double-clic ouvre, pour respecter « une seule chose à la fois » ?
+
+## v4 — fichiers touchés
+
+`index.html` (barre du haut, colonne gauche arbre + séparateur + assistant, barre d'action à droite contenant `#panel`, palette ; scripts et style en `?v=4`), `app.js` (`barLevel` / `barParent` / `barBack` / `renderBar`, `runTool`, mode esquisse, `openOver` / `closeOver` pour Mesurer et Propriétés, `renderAssist` et le scénario de l'assistant, palette, réglages d'Oxcad, menu Matière, double-clic corrigé, Échap par niveaux ; tout le code R1–R4 retiré), `style.css`, `i18n.js` (textes FR/EN, mêmes clés dans les deux langues), `verif/smoke.js` (scénarios v4). `viewer.js`, `model.js`, `partdoc.js` : inchangés (`Viewer.screenPos` ne sert plus).
+
+**Vérification : non exécutée.** La liste blanche de cette machine refuse `node` (même `node --check`) et il n'y a pas de navigateur. J'ai relu tout le code modifié et cherché les restes de la v3 (aucun appel à une fonction retirée). `verif/smoke.js` est complété (niveaux de la barre, esquisse et ses outils, Échap/retour, Mesurer par-dessus une fonction, création depuis une esquisse, palette, double-clic de l'arbre sans renommage, matière, assistant discussion + suivi + déconnecté, réglages, repli de la colonne). **À lancer par Main** : `node maquette/verif/smoke.js maquette fr` puis `… en`, et ouvrir `maquette/index.html#bracket` dans Chrome (console sans erreur ? séparateur, palette, barre de 300 px lisibles ?). Le rendu visuel n'est vérifié par rien.
+
+---
+
+*Ci-dessous : notes de la v3 (historique ; sa disposition est remplacée par la v4 ci-dessus).*
 
 ## v3 — la disposition
 

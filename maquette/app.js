@@ -1,4 +1,4 @@
-// Oxcad mock-up v3 — user interface logic.
+// Oxcad mock-up v4 — user interface logic.
 //
 // The part text stays the file format and the door for the AI, but it is
 // never shown: every value, face, edge and feature is displayed in plain
@@ -7,11 +7,17 @@
 // (see i18n.js). After each edit the text is parsed again and the tree,
 // panel, 3D view and status bar are derived from it.
 //
-// v3 layout: feature tree on the left (vertical, can be folded), 3D view in
-// the middle, tool rail on the right (always visible). The settings panel
-// (#panel) only exists while something is edited, and is moved into one of
-// four hosts depending on the layout chosen in the Mock-up menu (S.layout):
-// r1 band above the view, r2 band below, r3 in place of the tree, r4 floating.
+// v4 layout, "one thing at a time":
+// - thin top bar (File, settings, undo/redo, breadcrumb, language, theme);
+// - left column of the part: the tree on top, the assistant below it
+//   (folded until used, height set by a splitter; "chat" or "follow" mode);
+// - right: the action bar, one level at a time (barLevel()):
+//     home   = categories and tools,
+//     sketch = only the sketch tools and "Finish sketch",
+//     stool  = the settings of one sketch tool,
+//     edit   = the settings (#panel) of one feature / tool, ✓ ✗ at the bottom;
+//   a back link at its top ("← Tools", "← Sketch"); Escape goes up one level.
+// - "/" or Ctrl+K: a palette to call any tool without going back up.
 'use strict';
 
 // ------------------------------------------------------------------ data
@@ -158,17 +164,10 @@ const SCHEMAS = {
   pattern: [],
 };
 
+// Home level of the action bar. The drawing tools only show inside a sketch (SKETCH_TOOLS).
 const TOOLBAR = {
   sketch: [
-    { id: 'sketch', icon: 'sketch', act: 'mock' },
-    { sep: true },
-    { id: 'line', icon: 'line', act: 'mock' },
-    { id: 'rect', icon: 'rect', act: 'mock' },
-    { id: 'circle', icon: 'circle', act: 'mock' },
-    { id: 'arc', icon: 'arc', act: 'mock' },
-    { sep: true },
-    { id: 'dim', icon: 'dim', act: 'mock' },
-    { id: 'constraints', icon: 'constraint', act: 'mock' },
+    { id: 'sketch', icon: 'sketch', act: 'sketch' },
   ],
   features: [
     { id: 'extrude', icon: 'extrude', act: 'create' },
@@ -201,6 +200,20 @@ const TOOLBAR = {
     { id: 'step', icon: 'export', act: 'later' },
   ],
 };
+
+// Sketch level of the action bar: only these, and "Finish sketch".
+const SKETCH_TOOLS = [
+  { id: 'line', icon: 'line', act: 'stool' },
+  { id: 'rect', icon: 'rect', act: 'stool' },
+  { id: 'circle', icon: 'circle', act: 'stool' },
+  { id: 'arc', icon: 'arc', act: 'stool' },
+  { sep: true },
+  { id: 'dim', icon: 'dim', act: 'stool' },
+  { id: 'constraints', icon: 'constraint', act: 'stool' },
+];
+const SKETCH_RELATIONS = ['horizontal', 'vertical', 'coincident', 'tangent', 'equal', 'parallel'];
+const ALL_TOOLS = Object.values(TOOLBAR).flat().concat(SKETCH_TOOLS).filter(b => !b.sep);
+const toolDef = id => ALL_TOOLS.find(b => b.id === id);
 
 const ICONS = {
   part: '<path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/>',
@@ -246,6 +259,12 @@ const ICONS = {
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>',
   check: '<path d="m5 12 5 5L20 7"/>',
+  back: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
+  search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>',
+  send: '<path d="M4 12 20 4l-6 16-3-7z"/>',
+  material: '<path d="M12 3c3 4 6 7 6 11a6 6 0 0 1-12 0c0-4 3-7 6-11z"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="1"/>',
+  play: '<path d="M7 5v14l12-7z"/>',
 };
 
 function icon(name, cls) {
@@ -268,13 +287,16 @@ const S = {
   lastGood: null,
   history: [],
   future: [],
-  layout: 'r1',        // where the settings go while editing: r1 | r2 | r3 | r4 (see applyLayout)
-  railIcons: false,    // tool rail: icons only (true) or icons with a short label
-  treeCollapsed: false,
+  treeCollapsed: false, // the whole left column (tree + assistant) folded to a thin strip
   editStart: null,     // text when the current edit was opened (✗ goes back to it)
   revertedAt: 0,       // time of the last ✗: a number typed just before is then dropped
-  floatPos: null,      // floating window position (layout r4), in pixels in the centre area
-  floatKey: null,      // what the floating window was placed for
+  sketch: null,        // sketch mode: { feature: internal name or null (new), plane, tool: null | 'line'… }
+  // assistant under the tree. mode: 'chat' (talk to it) or 'follow' (what the
+  // external agent does, short lines); the choice is not made yet (Mock-up menu).
+  assist: { open: false, mode: 'chat', h: 300, msgs: [], log: [], busy: false, draft: '' },
+  palette: null,       // tool search: { q, idx } while open
+  returnTo: null,      // feature being edited when Measure / Part properties were opened over it
+  flash: null,         // feature just added by the assistant, lit for a moment in the tree
   selectedFeature: null, // internal name, or @part / @params / @bodies / @body:<name>
   panelMode: 'none', // none | feature | create | measure | props ("none" = at rest, no settings shown)
   creating: null,
@@ -511,7 +533,7 @@ function rebuild() {
   if (S.model.ok) S.lastGood = S.model;
   if (S.selectedFeature && S.selectedFeature[0] !== '@' && !featureByName(S.selectedFeature)) {
     S.selectedFeature = null;
-    if (S.panelMode === 'feature') S.panelMode = 'none';
+    if (S.panelMode === 'feature') { S.panelMode = 'none'; S.activeSel = null; S.pendingEdge = []; }
   }
   const shown = shownModel();
   if (shown) {
@@ -528,6 +550,7 @@ function renderAll() {
   renderPanel();
   renderStatus();
   renderSelCard();
+  renderAssist();
 }
 
 function updateViewer() {
@@ -613,7 +636,9 @@ function showScreen(name) {
     S.viewerReady = Viewer.init($('#viewport'), {
       onHover,
       onPick,
-      onDoubleClick: face => selectFeature(face.feature),
+      // while a selection box waits for faces, the two clicks of a double click
+      // fill it: they must not also open another feature
+      onDoubleClick: face => { if (!S.activeSel) selectFeature(face.feature); },
     });
   }
   if (name === 'home') renderHome();
@@ -632,8 +657,16 @@ function openDocument(projectName, fileName, text) {
   S.creating = null;
   S.activeSel = null;
   S.proposal = null;
+  S.sketch = null;
+  S.palette = null;
+  S.flash = null;
+  S.assist.msgs = [];
+  S.assist.busy = false;
+  S.assist.log = [];
   showScreen('work');
   setText(text, { history: false });
+  if (S.agentConnected) { assistLog('connected'); assistLog('read', { part: S.doc && S.doc.name ? S.doc.name : '' }); }
+  renderAssist();
   if (S.viewerReady) Viewer.setView('iso');
 }
 
@@ -762,56 +795,227 @@ function renderStatus() {
     <span class="sb-mouse">${esc(t('status.mouse'))}</span>
     <span>${esc((S.doc && S.doc.props.material) || '—')}</span>
     <span title="${esc(t('status.autosavedTip'))}">${esc(t('status.autosaved'))}</span>
-    <span class="agent-ind ${S.agentConnected ? 'on' : 'off'}" title="${esc(t(S.agentConnected ? 'agent.onTip' : 'agent.offTip'))}"><span class="dot"></span>${esc(t(S.agentConnected ? 'agent.on' : 'agent.off'))}</span>`;
+    <button class="sb-btn agent-ind ${S.agentConnected ? 'on' : 'off'}" data-action="assist-open" title="${esc(t(S.agentConnected ? 'agent.onTip' : 'agent.offTip'))}"><span class="dot"></span>${esc(t(S.agentConnected ? 'agent.on' : 'agent.off'))}</button>`;
 }
 
-// ------------------------------------------------------------------ tool rail (right, always visible)
+// ------------------------------------------------------------------ action bar (right): one level at a time
 
-// Short label under the icon; the full name and the explanation are in the tooltip.
-function toolShort(id) {
-  const k = 'tool.' + id + '.short';
-  const s = t(k);
-  return s === k ? t('tool.' + id) : s;
+// "Editing" = the settings of one feature / tool are open (#panel).
+function isEditing() {
+  return S.panelMode !== 'none';
 }
 
-// The tool whose settings are open, lit in the rail.
+// home: categories and tools · sketch: sketch tools · stool: settings of one
+// sketch tool · edit: settings of a feature or tool (#panel)
+function barLevel() {
+  if (isEditing()) return 'edit';
+  if (S.sketch && S.sketch.tool) return 'stool';
+  if (S.sketch) return 'sketch';
+  return 'home';
+}
+
+// The level the back link (and Escape) goes to.
+function barParent() {
+  const lv = barLevel();
+  if (lv === 'stool') return 'sketch';
+  if (lv === 'edit') {
+    // Measure / Properties opened over a feature being edited: back to that feature
+    if ((S.panelMode === 'measure' || S.panelMode === 'props') && S.returnTo) return 'feature';
+    return S.sketch ? 'sketch' : 'home';
+  }
+  if (lv === 'sketch') return 'home';
+  return null;
+}
+
+// Goes up one level (back link, Escape). Same effect as ✗ for a new feature,
+// as ✓ for an existing one (its changes are already applied).
+function barBack() {
+  const lv = barLevel();
+  if (lv === 'edit') {
+    if (S.panelMode === 'create') cancelCreate();
+    else if (S.panelMode === 'measure' || S.panelMode === 'props') ACTIONS['panel-close']();
+    else selectFeature(null);
+  } else if (lv === 'stool') { S.sketch.tool = null; renderBar(); }
+  else if (lv === 'sketch') finishSketch();
+}
+
+// Name of what is open in the settings: a feature, or the pages of the tree.
+function selectionLabel(id) {
+  if (id === '@params') return t('params.title');
+  if (id === '@part') return t('part.title');
+  if (id === '@bodies' || (id && id.startsWith('@body:'))) return t('bodies.title');
+  return featName(id);
+}
+
+// The tool whose settings are open, lit in the bar and in the palette.
 function activeTool() {
   if (S.panelMode === 'create' && S.creating) return S.creating.kind === 'combine' ? (S.creating.values.op || 'union') : S.creating.kind;
   if (S.panelMode === 'measure') return 'measure';
   if (S.panelMode === 'props') return 'props';
+  if (!isEditing() && S.sketch) return S.sketch.tool;
   return null;
 }
 
-function renderRail() {
-  const act = activeTool();
-  $('#tool-rail').innerHTML = Object.keys(TOOLBAR).map(k =>
-    `<div class="rail-group"><div class="rail-title">${esc(t('tab.' + k))}</div><div class="rail-tools">` +
-    TOOLBAR[k].filter(b => !b.sep).map(b => {
-      const later = b.act === 'later';
-      const fmtBtn = b.icon === 'export'; // STL / 3MF / STEP: same icon, the label tells them apart
-      const tip = t('tool.' + b.id) + ' — ' + t('tool.' + b.id + '.tip') + (later ? ' (' + t('common.later') + ')' : '');
-      return `<button class="tool ${later ? 'later' : ''} ${fmtBtn ? 'fmt' : ''} ${b.id === act ? 'active' : ''}" data-action="tool" data-tool="${b.id}" data-act="${b.act}" title="${esc(tip)}">
-        ${icon(b.icon)}<span>${esc(toolShort(b.id))}</span></button>`;
-    }).join('') + '</div></div>').join('');
+function toolButton(b, act) {
+  const later = b.act === 'later';
+  const tip = t('tool.' + b.id + '.tip') + (later ? ' (' + t('common.later') + ')' : '');
+  return `<button class="tool ${later ? 'later' : ''} ${b.id === act ? 'active' : ''}" data-action="tool" data-tool="${b.id}" title="${esc(tip)}">
+    ${icon(b.icon)}<span>${esc(t('tool.' + b.id))}</span></button>`;
 }
 
-function onTool(btn) {
-  const id = btn.dataset.tool, act = btn.dataset.act;
+function renderBar() {
+  if (S.screen !== 'work') return;
+  const work = $('#work');
+  const lv = barLevel();
+  work.dataset.bar = lv;
+  work.classList.toggle('editing', lv === 'edit');
+  work.classList.toggle('tree-collapsed', S.treeCollapsed);
+  work.classList.toggle('assist-open', S.assist.open);
+  // back link at the top of the bar
+  const parent = barParent();
+  let nav;
+  if (!parent) {
+    nav = `<span class="bar-title">${esc(t('bar.tools'))}</span><span class="spacer"></span>
+      <button class="bar-search" data-action="palette-open" title="${esc(t('palette.tip'))}">${icon('search', 'tiny')}<span>${esc(t('palette.button'))}</span><kbd>/</kbd></button>`;
+  } else {
+    const label = parent === 'feature' ? selectionLabel(S.returnTo) : t('bar.' + parent);
+    nav = `<button class="bar-back" data-action="bar-back" title="${esc(t('bar.backTip'))}">${icon('back', 'tiny')}<span>${esc(label)}</span></button>
+      <span class="spacer"></span><button class="icon-btn small-ic" data-action="palette-open" title="${esc(t('palette.tip'))}">${icon('search')}</button>`;
+  }
+  $('#bar-nav').innerHTML = nav;
+  const act = activeTool();
+  let html = '';
+  if (lv === 'home') {
+    html = Object.keys(TOOLBAR).map(k =>
+      `<div class="bar-group"><div class="bar-group-title">${esc(t('tab.' + k))}</div><div class="bar-grid">` +
+      TOOLBAR[k].filter(b => !b.sep).map(b => toolButton(b, act)).join('') + '</div></div>').join('') +
+      `<p class="bar-hint">${esc(t('bar.homeHint'))}</p>`;
+  } else if (lv === 'sketch') {
+    html = sketchLevelHtml(act);
+  } else if (lv === 'stool') {
+    html = sketchToolHtml();
+  }
+  $('#bar-tools').innerHTML = html;
+}
+
+// Runs a tool by its id (bar button, palette).
+function runTool(id) {
+  const b = toolDef(id);
+  if (!b) return;
+  const act = b.act;
   if (act === 'later') { toast(t('toast.later', { tool: t('tool.' + id) })); return; }
-  if (act === 'mock') { toast(t('toast.notInMockup', { tool: t('tool.' + id) })); return; }
+  if (act === 'sketch') { startSketch(null); return; }
+  if (act === 'stool') {
+    if (!S.sketch) startSketch(null);
+    if (isEditing()) closeEditing();
+    S.sketch.tool = S.sketch.tool === id ? null : id;
+    renderTree();
+    renderPanel();
+    return;
+  }
   // second click on Measure / Part properties: closes them
   if ((act === 'measure' || act === 'props') && activeTool() === id) { ACTIONS['panel-close'](); return; }
   if (act === 'create') startCreate(id);
   else if (act === 'combine') startCreate('combine', { op: id });
-  else if (act === 'measure') { S.panelMode = 'measure'; S.creating = null; S.activeSel = null; renderPanel(); }
+  else if (act === 'measure') openMeasure();
   else if (act === 'props') openProps();
   else if (act === 'export') openExport(id === 'stl' ? 'STL' : '3MF');
 }
 
-function openProps() {
-  S.panelMode = 'props';
+// Measure / Part properties can open over a feature being edited: closing them goes back to it.
+function openOver(mode) {
+  if (S.panelMode === 'feature') S.returnTo = S.selectedFeature;
+  else if (S.panelMode !== 'measure' && S.panelMode !== 'props') S.returnTo = null;
+  S.panelMode = mode;
   S.creating = null;
   S.activeSel = null;
+  S.pendingEdge = [];
+  if (S.sketch) S.sketch.tool = null;
+  renderPanel();
+}
+function openMeasure() { openOver('measure'); }
+
+function onTool(btn) {
+  runTool(btn.dataset.tool);
+}
+
+// Closes whatever settings are open, without asking (a new feature is dropped).
+function closeEditing() {
+  S.creating = null;
+  S.activeSel = null;
+  S.pendingEdge = [];
+  S.choice = null;
+  S.panelMode = 'none';
+  S.selectedFeature = null;
+  S.editStart = null;
+  if (S.viewerReady) Viewer.setFeatureFaces([]);
+}
+
+// --- sketch mode (drawing is not simulated: the levels and the tools are)
+
+function startSketch(featureName) {
+  if (isEditing()) closeEditing();
+  const f = featureName ? featureByName(featureName) : null;
+  S.sketch = { feature: f ? f.name : null, plane: f ? (f.fields.plane || 'XY').trim() : 'XZ', tool: null, opts: {} };
+  renderTree();
+  renderPanel();
+}
+
+function finishSketch() {
+  if (!S.sketch) return;
+  const wasNew = !S.sketch.feature;
+  S.sketch = null;
+  renderPanel();
+  toast(t(wasNew ? 'sk.finishedNew' : 'sk.finished'));
+}
+
+function sketchLevelHtml(act) {
+  const sk = S.sketch;
+  const f = sk.feature ? featureByName(sk.feature) : null;
+  const title = f ? displayName(f) : t('sk.new');
+  const planeCtl = f
+    ? `<div class="kv"><span>${esc(t('field.plane'))}</span><span>${esc(planeLabel(sk.plane))}</span></div>`
+    : `<label class="bar-field"><span>${esc(t('field.plane'))}</span><select data-sk="plane">${['XY', 'XZ', 'YZ'].map(p => `<option value="${p}" ${p === sk.plane ? 'selected' : ''}>${esc(planeLabel(p))}</option>`).join('')}</select></label>`;
+  let html = `<div class="bar-head">${icon('sketch', 'head-ic')}<div class="panel-title"><div class="panel-kind">${esc(title)}</div><div class="panel-sub">${esc(t('sk.sub'))}</div></div></div>`;
+  html += `<div class="bar-section">${planeCtl}</div>`;
+  html += `<div class="bar-group"><div class="bar-group-title">${esc(t('sk.draw'))}</div><div class="bar-grid">` +
+    SKETCH_TOOLS.slice(0, 4).map(b => toolButton(b, act)).join('') + '</div></div>';
+  html += `<div class="bar-group"><div class="bar-group-title">${esc(t('sk.constrain'))}</div><div class="bar-grid">` +
+    SKETCH_TOOLS.slice(5).map(b => toolButton(b, act)).join('') + '</div></div>';
+  html += `<p class="bar-hint">${esc(t('sk.notSimulated'))}</p>`;
+  html += `<div class="bar-foot"><button class="btn primary wide" data-action="sketch-finish">${icon('check', 'tiny')}${esc(t('sk.finish'))}</button></div>`;
+  return html;
+}
+
+// Settings of one sketch tool: only them, with ✓ ✗ at the bottom.
+function sketchToolHtml() {
+  const id = S.sketch.tool;
+  const b = toolDef(id);
+  const o = S.sketch.opts;
+  let body = `<p class="muted small">${esc(t('sk.' + id + '.how'))}</p>`;
+  if (id === 'line') body += `<label class="chk"><input type="checkbox" data-sk="chain" ${o.chain !== false ? 'checked' : ''}>${esc(t('sk.line.chain'))}</label>`;
+  if (id === 'rect') body += `<label class="bar-field"><span>${esc(t('sk.rect.corner'))}</span><span class="field-input"><input class="num" data-sk="corner" value="${esc(o.corner || '0')}"><span class="unit">mm</span></span></label>`;
+  if (id === 'circle') body += `<label class="bar-field"><span>${esc(t('sk.circle.diameter'))}</span><span class="field-input"><input class="num" data-sk="diameter" placeholder="${esc(t('sk.circle.free'))}" value="${esc(o.diameter || '')}"><span class="unit">mm</span></span></label>`;
+  if (id === 'arc') body += `<label class="bar-field"><span>${esc(t('sk.arc.mode'))}</span><select data-sk="arcmode"><option value="tangent">${esc(t('sk.arc.tangent'))}</option><option value="three" ${o.arcmode === 'three' ? 'selected' : ''}>${esc(t('sk.arc.three'))}</option></select></label>`;
+  if (id === 'constraints') {
+    body += `<div class="bar-grid">${SKETCH_RELATIONS.map(r => `<button class="tool ${o.relation === r ? 'active' : ''}" data-action="sketch-relation" data-rel="${r}"><span>${esc(t('sk.rel.' + r))}</span></button>`).join('')}</div>`;
+  }
+  return `<div class="bar-head">${icon(b ? b.icon : 'sketch', 'head-ic')}<div class="panel-title"><div class="panel-kind">${esc(t('tool.' + id))}</div><div class="panel-sub">${esc(t('sk.inSketch'))}</div></div></div>
+    <div class="bar-section">${body}</div>
+    <div class="panel-ok bar-ok"><button class="btn primary" data-action="stool-ok" title="${esc(t('sk.toolOk'))}">${icon('check', 'tiny')}${esc(t('common.ok'))}</button>
+      <button class="btn" data-action="stool-cancel" title="${esc(t('sk.toolCancel'))}">${icon('close', 'tiny')}${esc(t('common.cancel'))}</button></div>`;
+}
+
+function openProps() {
+  openOver('props');
+}
+
+// Closes Measure / Part properties: back to the feature they were opened over, if any.
+function closeOver() {
+  const back = S.returnTo && (S.returnTo[0] === '@' || featureByName(S.returnTo)) ? S.returnTo : null;
+  S.returnTo = null;
+  if (back) { selectFeature(back); return; }
+  S.panelMode = 'none';
   renderPanel();
 }
 
@@ -845,7 +1049,10 @@ function renderTree() {
       ${icon(ic)}${label}${sub ? `<span class="tree-sub">${esc(sub)}</span>` : ''}${o.status || ''}</div>`;
   };
   let html = '';
-  html += row('@part', 'part', `<span class="tree-name">${esc(d && d.name ? d.name : '')}</span>`, (d && d.props.material) || '', { cls: 'root' });
+  html += row('@part', 'part', `<span class="tree-name">${esc(d && d.name ? d.name : '')}</span>`, '', { cls: 'root' });
+  // the material of the part is changed here (small menu)
+  const mat = (d && d.props.material ? d.props.material : '').trim();
+  html += `<div class="tree-row" data-action="material-menu" style="--lvl:1" title="${esc(t('tree.materialTip'))}"><span class="twisty none"></span>${icon('material')}<span class="tree-label">${esc(t('tree.material'))}</span><span class="tree-sub tree-mat">${esc(mat || '—')}</span></div>`;
   const bExp = S.expanded.has('@bodies');
   html += row('@bodies', 'bodies', `<span class="tree-label">${esc(t('tree.bodies', { n: bodies.length }))}</span>`, '', { exp: bExp, lvl: 1 });
   if (bExp) for (const b of bodies) {
@@ -858,12 +1065,13 @@ function renderTree() {
     const info = m && m.info[f.name];
     const err = m ? m.errors.find(e => e.feature === f.name) : null;
     let label;
+    const isFlash = S.flash === f.name;
     if (S.renaming === f.name) label = `<input class="tree-rename" id="tree-rename" value="${esc(displayName(f))}" data-old="${esc(f.name)}">`;
     else label = `<span class="tree-name">${esc(displayName(f))}</span>`;
     const status = info && info.status === 'error' ? icon('error', 'st-err') : info && info.status === 'warn' ? icon('warn', 'st-warn') : '';
     html += row(f.name, KIND_ICON[f.kind] || 'part', label, f.fields.label ? kindLabel(f.kind, (f.fields.op || '').trim()) : featureSummary(f), {
-      lvl: 1, ctx: true, title: err ? errorText(err) : '', status,
-      cls: (ownerOfSel.has(f.name) ? 'owner ' : '') + (info && info.status === 'error' ? 'has-error' : ''),
+      lvl: 1, ctx: true, title: err ? errorText(err) : t('tree.rowTip'), status,
+      cls: (ownerOfSel.has(f.name) ? 'owner ' : '') + (info && info.status === 'error' ? 'has-error ' : '') + (isFlash ? 'flash' : ''),
     });
   }
   html += `<div class="tree-end">${esc(t('tree.end'))}</div>`;
@@ -881,11 +1089,31 @@ function selectFeature(name) {
   S.editStart = name ? S.text : null;
   S.creating = null;
   S.choice = null;
-  S.activeSel = null;
   S.pendingEdge = [];
+  // the selection box of the feature (face, edges) is active at once: a click
+  // in the 3D view fills it
+  const f = name ? featureByName(name) : null;
+  S.activeSel = f ? firstSelField(f.kind) : null;
   if (S.viewerReady) Viewer.setFeatureFaces(featureFaceNames());
   renderTree();
   renderPanel();
+}
+
+function firstSelField(kind) {
+  for (const g of SCHEMAS[kind] || []) for (const fs of g.fields) if (fs.type === 'face' || fs.type === 'edges') return fs.key;
+  return null;
+}
+
+// Small menu under the "Material" row of the tree.
+function showMaterialMenu(el) {
+  const menu = $('#ctx-menu');
+  const cur = ((S.doc && S.doc.props.material) || '').trim();
+  menu.innerHTML = `<div class="menu-head">${esc(t('tree.material'))}</div>` + Object.keys(PartModel.MATERIALS).map(k =>
+    `<button data-action="set-material" data-mat="${esc(k)}"><span class="menu-label"><span class="menu-check">${k === cur ? icon('check', 'tiny') : ''}</span>${esc(k)}</span><kbd>${esc(fmt(PartModel.MATERIALS[k]))} g/cm³</kbd></button>`).join('');
+  const r = el.getBoundingClientRect();
+  menu.style.left = (r.left + 24) + 'px';
+  menu.style.top = r.bottom + 'px';
+  menu.classList.remove('hidden');
 }
 
 function startRename(name) {
@@ -1082,143 +1310,62 @@ function holeInfo(values) {
   return `<div class="info-row">${icon('hole', 'tiny')}${esc(forced ? t('hole.forced', { d: shownValue(forced) }) : t('hole.table', { d: fmt(row[fit]), fit: enumLabel('fit', fit) }))}</div>`;
 }
 
-// ------------------------------------------------------------------ layout of the settings (v3)
-
-const LAYOUTS = ['r1', 'r2', 'r3', 'r4'];
-const HOSTS = { r1: '#host-top', r2: '#host-bottom', r3: '#host-left', r4: '#host-float' };
-
-// "Editing" = some settings are open. At rest only the tree, the 3D view
-// and the tool rail are visible.
-function isEditing() {
-  return S.panelMode !== 'none';
-}
-
-// Classes read by the CSS, and the panel moved into the host of the layout.
-function applyLayout() {
-  const work = $('#work');
-  const editing = isEditing();
-  work.dataset.layout = S.layout;
-  work.classList.toggle('editing', editing);
-  work.classList.toggle('tree-collapsed', S.treeCollapsed);
-  work.classList.toggle('rail-icons', S.railIcons);
-  $('#btn-tree').classList.toggle('active', !S.treeCollapsed);
-  const host = $(HOSTS[S.layout] || HOSTS.r1);
-  const panel = $('#panel');
-  if (panel.parentNode !== host) host.appendChild(panel);
-  if (!editing) S.floatKey = null;
-}
-
-function setLayout(id) {
-  if (!LAYOUTS.includes(id)) return;
-  S.layout = id;
-  S.floatKey = null;
-  try { localStorage.setItem('oxcad-mock-layout', id); } catch (e) { /* ignore */ }
-  renderPanel();
-  toast(t('layout.changed', { name: t('layout.' + id) }) + (isEditing() ? '' : ' ' + t('layout.openOne')));
-}
-
-function setRailIcons(on) {
-  S.railIcons = on;
-  try { localStorage.setItem('oxcad-mock-rail', on ? 'icons' : 'labels'); } catch (e) { /* ignore */ }
-  applyLayout();
-}
+// ------------------------------------------------------------------ left column: folding
 
 function toggleTree() {
   S.treeCollapsed = !S.treeCollapsed;
   try { localStorage.setItem('oxcad-mock-tree', S.treeCollapsed ? 'folded' : 'open'); } catch (e) { /* ignore */ }
-  applyLayout();
-}
-
-// --- floating window (r4): opened next to what is edited, then movable
-
-function editKey() {
-  if (S.panelMode === 'create' && S.creating) return 'create:' + S.creating.name;
-  return S.panelMode + ':' + (S.selectedFeature || '');
-}
-
-function floatTargetFaces() {
-  if (S.panelMode === 'create' && S.creating) {
-    const v = S.creating.values;
-    if (v.face) return [v.face.trim()];
-    const m = /^edge_between\(\s*(\w+\.side\(\w+\))\s*,\s*(\w+\.side\(\w+\))\s*\)$/.exec((v.edges || '').trim());
-    if (m) return [m[1], m[2]];
-    return S.selectedFaces;
-  }
-  if (S.panelMode === 'feature') {
-    const own = featureFaceNames();
-    if (own.length) return own;
-  }
-  return S.selectedFaces;
-}
-
-function placeFloat() {
-  if (S.layout !== 'r4' || !isEditing()) return;
-  const host = $('#host-float'), center = $('#center');
-  const W = center.clientWidth || 1000, H = center.clientHeight || 700;
-  const w = host.offsetWidth || 340, h = host.offsetHeight || 320;
-  const key = editKey();
-  if (key !== S.floatKey || !S.floatPos) {
-    // a new edit: next to its faces (right of them if there is room, else left)
-    S.floatKey = key;
-    const p = S.viewerReady ? Viewer.screenPos(floatTargetFaces()) : null;
-    let x = 16, y = 56;
-    if (p) {
-      x = p.x + 70 + w <= W - 8 ? p.x + 70 : p.x - 70 - w;
-      y = p.y - h / 3;
-    }
-    S.floatPos = { x, y };
-  }
-  const x = Math.max(8, Math.min(S.floatPos.x, W - w - 8));
-  const y = Math.max(8, Math.min(S.floatPos.y, H - h - 8));
-  host.style.left = Math.round(x) + 'px';
-  host.style.top = Math.round(y) + 'px';
+  renderBar();
 }
 
 // ------------------------------------------------------------------ panel: render
+// The settings live in the action bar, below its back link; ✓ ✗ at the bottom.
+
+let panelFoot = ''; // ✓ ✗ of the page being drawn (set by panelHeader, drawn at the bottom)
 
 function renderPanel() {
   if (S.screen !== 'work') return;
-  applyLayout();
-  renderRail();
+  renderBar();
   const el = $('#panel');
   const active = document.activeElement;
   const focusKey = active && el.contains(active) && active.dataset ? active.dataset.key : null;
   let html;
+  panelFoot = '';
   switch (S.panelMode) {
     case 'feature': html = panelForSelection(); break;
     case 'create': html = panelCreate(); break;
     case 'measure': html = panelMeasure(); break;
     case 'props': html = panelProps(); break;
-    default: html = ''; // at rest: no settings
+    default: html = ''; // not editing: the bar shows the tools instead
   }
-  el.innerHTML = html;
-  placeFloat();
+  el.innerHTML = html ? html + panelFoot : '';
   if (focusKey) {
     const inp = el.querySelector(`[data-key="${CSS.escape(focusKey)}"]`);
     if (inp) inp.focus();
   }
 }
 
-// Top of the panel: icon, title, then the ✓ ✗ buttons. In the horizontal
-// bands (r1, r2) the CSS puts the ✓ ✗ at the far end of the band.
+// Top of the panel: icon and title. The ✓ ✗ buttons (okHtml) are kept for
+// the bottom of the bar (see renderPanel).
 function panelHeader(ic, title, sub, chipHtml, okHtml) {
+  panelFoot = okHtml || '';
   return `<div class="panel-top"><div class="panel-head">${icon(ic, 'head-ic')}<div class="panel-title"><div class="panel-kind">${esc(title)}</div>
-    ${sub ? `<div class="panel-sub">${esc(sub)}</div>` : ''}</div>${chipHtml || ''}</div>${okHtml || ''}</div>`;
+    ${sub ? `<div class="panel-sub">${esc(sub)}</div>` : ''}</div>${chipHtml || ''}</div></div>`;
 }
 
 // create: ✓ add / ✗ drop.  edit: ✓ done / ✗ undo the changes made since opening.
-// close: only ✕ (pages that change nothing: Bodies, Measure, Part properties).
+// close: only "Close" (pages that change nothing: Bodies, Measure, Part properties).
 function okBar(kind) {
   if (kind === 'create') {
-    return `<div class="panel-ok"><button class="icon-btn ok" data-action="create-ok" title="${esc(t('create.ok'))}">${icon('check')}</button>
-      <button class="icon-btn cancel" data-action="create-cancel" title="${esc(t('create.cancel'))}">${icon('close')}</button></div>`;
+    return `<div class="panel-ok"><button class="btn primary ok" data-action="create-ok" title="${esc(t('create.ok'))}">${icon('check', 'tiny')}${esc(t('ok.add'))}</button>
+      <button class="btn cancel" data-action="create-cancel" title="${esc(t('create.cancel'))}">${icon('close', 'tiny')}${esc(t('common.cancel'))}</button></div>`;
   }
   if (kind === 'edit') {
     const changed = S.editStart !== null && S.editStart !== S.text;
-    return `<div class="panel-ok"><button class="icon-btn ok" data-action="edit-done" title="${esc(t('edit.done'))}">${icon('check')}</button>
-      <button class="icon-btn cancel" data-action="edit-revert" title="${esc(t(changed ? 'edit.revert' : 'edit.nothing'))}">${icon('close')}</button></div>`;
+    return `<div class="panel-ok"><button class="btn primary ok" data-action="edit-done" title="${esc(t('edit.done'))}">${icon('check', 'tiny')}${esc(t('ok.done'))}</button>
+      <button class="btn cancel" data-action="edit-revert" title="${esc(t(changed ? 'edit.revert' : 'edit.nothing'))}">${icon('close', 'tiny')}${esc(t(changed ? 'ok.revert' : 'common.close'))}</button></div>`;
   }
-  return `<div class="panel-ok"><button class="icon-btn" data-action="panel-close" title="${esc(t('common.close'))}">${icon('close')}</button></div>`;
+  return `<div class="panel-ok"><button class="btn" data-action="panel-close" title="${esc(t('common.close'))}">${icon('close', 'tiny')}${esc(t('common.close'))}</button></div>`;
 }
 
 // ------------------------------------------------------------------ panel: pages
@@ -1263,7 +1410,7 @@ function panelForSelection() {
   if (f.kind === 'sketch') {
     const d = (info && info.data) || {};
     html += `<div class="info-row">${icon('sketch', 'tiny')}${esc(t('sketch.info', { n: d.segments || f.segments.length }))}</div>
-      <button class="btn small sketch-edit" data-action="tool" data-tool="sketch" data-act="mock">${esc(t('sketch.edit'))}</button>`;
+      <button class="btn small sketch-edit" data-action="sketch-edit" data-id="${esc(f.name)}">${icon('sketch', 'tiny')}${esc(t('sketch.edit'))}</button>`;
   }
   return html + '</div>';
 }
@@ -1363,8 +1510,9 @@ function startCreate(kind, preset) {
   S.selectedFeature = null;
   S.choice = null;
   S.pendingEdge = [];
-  S.activeSel = null;
-  for (const g of SCHEMAS[kind]) for (const f of g.fields) if ((f.type === 'face' || f.type === 'edges') && !values[f.key] && !S.activeSel) S.activeSel = f.key;
+  // its selection box is active at once (even if filled from the faces already selected)
+  S.activeSel = firstSelField(kind);
+  if (S.sketch) S.sketch.tool = null;
   if (S.viewerReady) Viewer.setFeatureFaces([]);
   renderTree();
   renderPanel();
@@ -1420,9 +1568,15 @@ function createOk() {
   const name = c.name, label = creatingLabel(c);
   S.creating = null;
   S.activeSel = null;
+  S.pendingEdge = [];
   S.panelMode = 'none';
   setText(res.text);
-  selectFeature(name);
+  // one thing at a time: after ✓ the bar goes back to the tools (or the sketch);
+  // the new feature stays selected in the tree and lit in the view
+  S.selectedFeature = name;
+  if (S.viewerReady) Viewer.setFeatureFaces(featureFaceNames());
+  renderTree();
+  renderPanel();
   toast(t('create.done', { name: label }), 'ok');
 }
 
@@ -1681,18 +1835,19 @@ function onPick(face, opts) {
     const isSide = /\.side\(/.test(face.name);
     if (schema && schema.type === 'face') {
       if (!isSide) { toast(t('sel.needSide'), 'err'); return; }
-      S.activeSel = null;
+      // the box stays active: another click replaces the face
       S.selectedFaces = [face.name];
       setFieldValue(key, face.name);
     } else if (schema && schema.type === 'edges') {
       if (!isSide) { toast(t('sel.needSide'), 'err'); return; }
+      if (S.pendingEdge.includes(face.name)) return; // same face clicked twice (double click)
       S.pendingEdge.push(face.name);
       S.selectedFaces = S.pendingEdge.slice();
       if (S.pendingEdge.length === 2) {
         const e = edgeBetween(S.pendingEdge[0], S.pendingEdge[1]);
         S.pendingEdge = [];
         if (!e) { toast(t('sel.sameFeature'), 'err'); S.selectedFaces = []; renderPanel(); }
-        else { S.activeSel = null; setFieldValue(key, e); }
+        else setFieldValue(key, e); // stays active: two more clicks replace the edge
       } else renderPanel();
     }
     if (S.viewerReady) Viewer.setSelection(S.selectedFaces);
@@ -1749,6 +1904,268 @@ function acceptProposal() {
 function rejectProposal() {
   S.proposal = null;
   renderAll();
+}
+
+// ------------------------------------------------------------------ assistant (under the tree)
+// Two modes, not decided yet (Mock-up menu): "chat" = talk to the built-in
+// assistant; "follow" = short lines of what the external agent (MCP) does.
+// Simulated scenario: "add a 3 mm fillet on the top edges" -> the assistant
+// sees the top face is only 4 mm wide, fillets the outer top edge, and the
+// feature appears in the tree.
+
+const TOP_EDGE = 'edge_between(base.side(e), base.side(f))';
+
+function nowTime() {
+  const d = new Date();
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+}
+
+// One line of the "follow" mode: a key and values, put into words when drawn.
+function assistLog(key, vars, kind) {
+  S.assist.log.push({ time: nowTime(), key, vars: vars || {}, kind: kind || '' });
+  if (S.assist.log.length > 200) S.assist.log.shift();
+}
+
+// Internal names in the values -> words (resolved when drawn, so FR/EN follow).
+function assistVars(v) {
+  const o = Object.assign({}, v || {});
+  if (o.feat) o.feat = featureByName(o.feat) ? featName(o.feat) : (o.featLabel || t('ref.missing'));
+  if (o.edge) o.edge = edgesLabel(o.edge);
+  if (o.face) o.face = refLabel(o.face);
+  if (o.part === '') o.part = t('ref.missing');
+  for (const k of ['r', 'max', 'w']) if (o[k] !== undefined) o[k] = fmt(Number(o[k]));
+  return o;
+}
+
+function setAssistOpen(open) {
+  S.assist.open = open;
+  try { localStorage.setItem('oxcad-mock-assist', open ? 'open' : 'closed'); } catch (e) { /* ignore */ }
+  renderBar();
+  renderAssist();
+  if (open && S.assist.mode === 'chat') setTimeout(() => { const i = $('#assist-input'); if (i) i.focus(); }, 30);
+}
+
+function setAssistMode(mode) {
+  S.assist.mode = mode;
+  try { localStorage.setItem('oxcad-mock-assist-mode', mode); } catch (e) { /* ignore */ }
+  setAssistOpen(true);
+}
+
+// A request typed in the chat (or, in "follow" mode, given to the external agent).
+function assistSend(raw) {
+  const text = String(raw || '').trim();
+  if (!text || S.assist.busy) return;
+  S.assist.draft = '';
+  S.assist.msgs.push({ who: 'user', text });
+  if (!S.agentConnected) {
+    S.assist.msgs.push({ who: 'bot', key: 'assist.offline' });
+    setAssistOpen(true);
+    return;
+  }
+  S.assist.busy = true;
+  assistLog('asked', { q: text });
+  setAssistOpen(true);
+  setTimeout(() => assistAnswer(text), 1100);
+}
+
+function isFilletRequest(text) {
+  const s = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  return /conge|fillet|arrondi|round/.test(s);
+}
+
+function assistAnswer(text) {
+  if (!S.assist.busy) return; // interrupted
+  S.assist.busy = false;
+  const say = (key, vars, actions) => S.assist.msgs.push({ who: 'bot', key, vars, actions });
+  if (!isFilletRequest(text)) {
+    say('assist.onlyExample', { example: t('assist.example') });
+    assistLog('answered');
+    renderAssist();
+    return;
+  }
+  if (!featureByName('base') || segmentIndex('base', 'e') < 0 || segmentIndex('base', 'f') < 0 || !S.model || !S.model.ok) {
+    say('assist.needBracket');
+    assistLog('answered');
+    renderAssist();
+    return;
+  }
+  const same = S.doc.features.find(f => f.kind === 'fillet' && (f.fields.edges || '').replace(/\s/g, '') === TOP_EDGE.replace(/\s/g, ''));
+  if (same) {
+    say('assist.already', { feat: same.name }, [{ action: 'tree-select', id: same.name, key: 'assist.openIt' }]);
+    assistLog('answered');
+    renderAssist();
+    return;
+  }
+  // what the agent does, step by step (shown in "follow" mode)
+  assistLog('read', { part: S.doc.name || '' });
+  assistLog('looked', { face: 'base.side(e)', w: 4 });
+  assistLog('tooBig', { r: 3, max: 2 }, 'warn');
+  const name = PartDoc.uniqueName(S.doc, 'fillet');
+  const res = PartDoc.insertBlock(S.text, ['fillet ' + name + ' {', '    edges: ' + TOP_EDGE, '    radius: 3', '}']);
+  setText(res.text);
+  if (!S.model.ok || !featureByName(name)) {
+    undo();
+    say('assist.failed');
+    assistLog('failed', {}, 'err');
+    renderAssist();
+    return;
+  }
+  const label = featName(name);
+  assistLog('added', { feat: name, featLabel: label, r: 3 }, 'ok');
+  assistLog('rebuilt', {}, 'ok');
+  say('assist.didFillet', { feat: name, featLabel: label, edge: TOP_EDGE, r: 3, w: 4, max: 2 }, [
+    { action: 'tree-select', id: name, key: 'assist.openIt' },
+    { action: 'undo', key: 'assist.undoIt' },
+  ]);
+  // the new feature is lit in the tree (and its faces in the view) without opening it
+  S.flash = name;
+  if (!isEditing()) {
+    S.selectedFeature = name;
+    if (S.viewerReady) Viewer.setFeatureFaces(featureFaceNames());
+  }
+  renderTree();
+  renderAssist();
+  setTimeout(() => { if (S.flash === name) { S.flash = null; renderTree(); } }, 2600);
+}
+
+let assistFootKey = '';
+
+function renderAssist() {
+  if (S.screen !== 'work') return;
+  const a = S.assist;
+  $('#assist-box').style.height = a.open ? a.h + 'px' : '';
+  $('#work').classList.toggle('assist-open', a.open);
+  const head = $('#assist-head');
+  head.innerHTML = `${icon('agent', 'tiny')}<span>${esc(t('assist.title'))}</span><span class="assist-mode">${esc(t(a.mode === 'chat' ? 'assist.modeChat' : 'assist.modeFollow'))}</span>
+    <span class="spacer"></span><span class="agent-dot ${S.agentConnected ? 'on' : ''}"></span>${icon('chevron', 'chev' + (a.open ? ' open' : ''))}`;
+  head.title = t(a.open ? 'assist.fold' : 'assist.unfold');
+  const body = $('#assist-body'), foot = $('#assist-foot');
+  if (!a.open) { body.innerHTML = ''; foot.innerHTML = ''; assistFootKey = ''; return; }
+  let html = '';
+  if (a.mode === 'chat') {
+    if (!a.msgs.length) {
+      html += `<p class="assist-intro">${esc(t(S.agentConnected ? 'assist.chatIntro' : 'assist.offline'))}</p>`;
+      if (S.agentConnected) html += `<button class="assist-suggest" data-action="assist-suggest">${esc(t('assist.example'))}</button>`;
+    }
+    for (const m of a.msgs) {
+      if (m.who === 'user') { html += `<div class="msg user">${esc(m.text)}</div>`; continue; }
+      const acts = (m.actions || []).filter(x => x.action !== 'tree-select' || featureByName(x.id));
+      html += `<div class="msg bot">${esc(t(m.key, assistVars(m.vars)))}${acts.length ? `<div class="msg-actions">${acts.map(x =>
+        `<button class="btn small" data-action="${x.action}" ${x.id ? `data-id="${esc(x.id)}"` : ''}>${esc(t(x.key))}</button>`).join('')}</div>` : ''}</div>`;
+    }
+    if (a.busy) html += `<div class="msg bot busy">${esc(t('assist.thinking'))}</div>`;
+  } else {
+    if (!S.agentConnected) html += `<p class="assist-intro">${esc(t('assist.followOff'))}</p>`;
+    else if (!a.log.length) html += `<p class="assist-intro">${esc(t('assist.followEmpty'))}</p>`;
+    for (const l of a.log) {
+      html += `<div class="log-line ${l.kind}"><span class="log-time">${esc(l.time)}</span><span>${esc(t('log.' + l.key, assistVars(l.vars)))}</span></div>`;
+    }
+    if (a.busy) html += `<div class="log-line busy"><span class="log-time">${esc(nowTime())}</span><span>${esc(t('log.working'))}</span></div>`;
+  }
+  body.innerHTML = html;
+  body.scrollTop = 1e6;
+  // the input is redrawn only when needed, so typing is never interrupted
+  const key = [a.mode, S.agentConnected, a.busy, S.lang].join('|');
+  if (key === assistFootKey) return;
+  assistFootKey = key;
+  const hadFocus = document.activeElement && document.activeElement.id === 'assist-input';
+  if (a.mode === 'chat') {
+    foot.innerHTML = `<input id="assist-input" class="assist-input" value="${esc(a.draft)}" placeholder="${esc(t('assist.placeholder'))}" ${a.busy ? 'disabled' : ''}>
+      <button class="icon-btn" data-action="assist-send" title="${esc(t('assist.send'))}" ${a.busy ? 'disabled' : ''}>${icon('send')}</button>`;
+    if (hadFocus && !a.busy) { const i = $('#assist-input'); if (i) i.focus(); }
+  } else {
+    foot.innerHTML = `<span class="muted small assist-agent">${esc(t(S.agentConnected ? 'assist.followAgent' : 'agent.off'))}</span><span class="spacer"></span>
+      <button class="btn small mock-dashed" data-action="assist-play" title="${esc(t('assist.simulateTip'))}" ${a.busy || !S.agentConnected ? 'disabled' : ''}>${icon('play', 'tiny')}${esc(t('assist.simulate'))}</button>
+      <button class="btn small" data-action="assist-stop" ${a.busy ? '' : 'disabled'}>${icon('stop', 'tiny')}${esc(t('assist.stop'))}</button>`;
+  }
+}
+
+// ------------------------------------------------------------------ tool search ("/" or Ctrl+K)
+
+const normText = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+function paletteAll() {
+  const items = [];
+  for (const k of Object.keys(TOOLBAR)) {
+    for (const b of TOOLBAR[k]) if (!b.sep) items.push({ id: b.id, icon: b.icon, cat: t('tab.' + k), later: b.act === 'later' });
+  }
+  for (const b of SKETCH_TOOLS) if (!b.sep) items.push({ id: b.id, icon: b.icon, cat: t('tab.sketch') });
+  for (const it of items) { it.name = t('tool.' + it.id); it.tip = t('tool.' + it.id + '.tip'); }
+  if (S.sketch) items.unshift({ cmd: 'finish', icon: 'check', name: t('sk.finish'), cat: t('tab.sketch'), tip: '' });
+  items.push({ cmd: 'params', icon: 'params', name: t('params.title'), cat: t('palette.part'), tip: t('params.explain') });
+  items.push({ cmd: 'material', icon: 'material', name: t('tree.material'), cat: t('palette.part'), tip: '' });
+  items.push({ cmd: 'part', icon: 'part', name: t('menu.partProps'), cat: t('palette.part'), tip: '' });
+  items.push({ cmd: 'assist', icon: 'agent', name: t('assist.title'), cat: t('palette.part'), tip: t('assist.chatIntro') });
+  return items;
+}
+
+function paletteFilter(q) {
+  const words = normText(q).split(/\s+/).filter(Boolean);
+  const all = paletteAll();
+  if (!words.length) return all;
+  const hits = all.filter(it => {
+    const hay = normText(it.name + ' ' + it.cat + ' ' + it.tip);
+    return words.every(w => hay.includes(w));
+  });
+  // names starting with the first word first
+  const starts = it => normText(it.name).startsWith(words[0]) ? 0 : 1;
+  return hits.sort((x, y) => starts(x) - starts(y));
+}
+
+function openPalette() {
+  if (S.screen !== 'work' || isModalOpen()) return;
+  closeMenus();
+  S.palette = { q: '', idx: 0, items: [] };
+  $('#palette-root').classList.remove('hidden');
+  const inp = $('#palette-input');
+  inp.value = '';
+  inp.placeholder = t('palette.placeholder');
+  renderPalette();
+  inp.focus();
+}
+
+function closePalette() {
+  S.palette = null;
+  $('#palette-root').classList.add('hidden');
+}
+
+function renderPalette() {
+  const p = S.palette;
+  if (!p) return;
+  p.items = paletteFilter(p.q);
+  if (p.idx >= p.items.length) p.idx = Math.max(0, p.items.length - 1);
+  const act = activeTool();
+  $('#palette-list').innerHTML = p.items.length ? p.items.map((it, i) =>
+    `<button class="pal-item ${i === p.idx ? 'sel' : ''} ${it.later ? 'later' : ''} ${it.id && it.id === act ? 'active' : ''}" data-action="palette-run" data-i="${i}">
+      ${icon(it.icon)}<span class="pal-name">${esc(it.name)}</span><span class="pal-cat">${esc(it.later ? t('common.later') : it.cat)}</span></button>`).join('')
+    : `<div class="pal-empty">${esc(t('palette.none'))}</div>`;
+}
+
+function runPaletteItem(i) {
+  const it = S.palette && S.palette.items[i];
+  closePalette();
+  if (!it) return;
+  if (it.cmd === 'finish') finishSketch();
+  else if (it.cmd === 'params') selectFeature('@params');
+  else if (it.cmd === 'part') selectFeature('@part');
+  else if (it.cmd === 'material') { const row = $('[data-action="material-menu"]'); if (row) showMaterialMenu(row); }
+  else if (it.cmd === 'assist') setAssistOpen(true);
+  else runTool(it.id);
+}
+
+// ------------------------------------------------------------------ settings of Oxcad (top bar)
+
+function openAppSettings() {
+  const opt = (v, cur, label) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
+  openModal(`<h2>${esc(t('settings.title'))}</h2>
+    <label class="mfield inline"><span>${esc(t('settings.lang'))}</span><select id="set-lang">${opt('fr', S.lang, 'Français')}${opt('en', S.lang, 'English')}</select></label>
+    <label class="mfield inline"><span>${esc(t('settings.theme'))}</span><select id="set-theme">${opt('dark', S.theme, t('top.dark'))}${opt('light', S.theme, t('top.light'))}</select></label>
+    <div class="kv"><span>${esc(t('settings.units'))}</span><span>mm</span></div>
+    <div class="kv"><span>${esc(t('settings.mouse'))}</span><span>${esc(t('settings.mouseValue'))}</span></div>
+    <div class="kv"><span>${esc(t('settings.agent'))}</span><span>${esc(t(S.agentConnected ? 'agent.on' : 'agent.off'))}</span></div>
+    <p class="muted small">${esc(t('settings.note'))}</p>
+    <div class="modal-actions"><button class="btn ghost" data-action="open-part">${esc(t('menu.partProps'))}</button><span class="spacer"></span>
+      <button class="btn primary" data-action="settings-ok">${esc(t('common.ok'))}</button></div>`);
 }
 
 // ------------------------------------------------------------------ export
@@ -1850,12 +2267,10 @@ const MENUS = {
     null,
     ['mock-load-bracket', t('mock.reset')],
     null,
-    { head: t('layout.title') },
-    ...LAYOUTS.map(id => ['layout-' + id, t('layout.' + id), '', S.layout === id]),
-    null,
-    { head: t('rail.title') },
-    ['rail-labels', t('rail.labels'), '', !S.railIcons],
-    ['rail-icons', t('rail.icons'), '', S.railIcons],
+    { head: t('assist.modeTitle') },
+    ['assist-chat', t('assist.modeChatLong'), '', S.assist.mode === 'chat'],
+    ['assist-follow', t('assist.modeFollowLong'), '', S.assist.mode === 'follow'],
+    ['assist-play', t('assist.simulateMenu')],
   ],
 };
 
@@ -1938,12 +2353,50 @@ const ACTIONS = {
   'lang': () => setLang(S.lang === 'fr' ? 'en' : 'fr'),
   'menu': el => toggleMenu(el),
   'tree-collapse': () => toggleTree(),
-  'layout-r1': () => setLayout('r1'),
-  'layout-r2': () => setLayout('r2'),
-  'layout-r3': () => setLayout('r3'),
-  'layout-r4': () => setLayout('r4'),
-  'rail-labels': () => setRailIcons(false),
-  'rail-icons': () => setRailIcons(true),
+  'app-settings': () => { closeMenus(); openAppSettings(); },
+  'settings-ok': () => {
+    const lang = ($('#set-lang') || {}).value, theme = ($('#set-theme') || {}).value;
+    closeModal();
+    if (theme && theme !== S.theme) setTheme(theme);
+    if (lang && lang !== S.lang) setLang(lang);
+  },
+  // action bar
+  'bar-back': () => barBack(),
+  'sketch-edit': el => startSketch(el.dataset.id),
+  'sketch-finish': () => finishSketch(),
+  'stool-ok': () => { const id = S.sketch && S.sketch.tool; if (!S.sketch) return; S.sketch.tool = null; renderBar(); toast(t('sk.toolNotSimulated', { tool: t('tool.' + id) })); },
+  'stool-cancel': () => { if (!S.sketch) return; S.sketch.tool = null; renderBar(); },
+  'sketch-relation': el => { if (!S.sketch) return; S.sketch.opts.relation = el.dataset.rel; renderBar(); },
+  'palette-open': () => openPalette(),
+  'palette-run': el => runPaletteItem(Number(el.dataset.i)),
+  // tree: material of the part
+  'material-menu': el => showMaterialMenu(el),
+  'set-material': el => {
+    const v = el.dataset.mat;
+    if (v && (S.doc.props.material || '').trim() !== v) {
+      apply(PartDoc.setProp(S.text, 'material', v));
+      toast(t('tree.materialChanged', { m: v }), 'ok');
+    }
+  },
+  // assistant
+  'assist-toggle': () => setAssistOpen(!S.assist.open),
+  'assist-open': () => setAssistOpen(true),
+  'assist-chat': () => setAssistMode('chat'),
+  'assist-follow': () => setAssistMode('follow'),
+  'assist-suggest': () => assistSend(t('assist.example')),
+  'assist-send': () => { const i = $('#assist-input'); assistSend(i ? i.value : S.assist.draft); },
+  'assist-play': () => {
+    closeMenus();
+    if (S.assist.mode === 'chat') assistSend(t('assist.example'));
+    else if (!S.assist.busy && S.agentConnected) {
+      // follow mode: the request was typed in the external agent, not here
+      S.assist.busy = true;
+      assistLog('asked', { q: t('assist.example') });
+      setAssistOpen(true);
+      setTimeout(() => assistAnswer(t('assist.example')), 1100);
+    } else if (!S.agentConnected) toast(t('prop.needAgent'), 'err');
+  },
+  'assist-stop': () => { if (!S.assist.busy) return; S.assist.busy = false; assistLog('stopped', {}, 'warn'); renderAssist(); },
   // ✓ of an existing feature: the changes are already applied, just close
   'edit-done': () => selectFeature(null),
   // ✗ of an existing feature: back to the text it had when opened (Ctrl+Z brings the changes back)
@@ -1960,7 +2413,7 @@ const ACTIONS = {
   'tree-select': (el, e) => {
     e.preventDefault();
     const id = el.dataset.id;
-    // already selected: do not re-render, so a double click (rename) reaches the row
+    // already open: do not re-render (the second click of a double click lands on the same row)
     if (id === S.selectedFeature && S.panelMode === 'feature' && id !== '@bodies') return;
     if (id === '@bodies') { if (S.expanded.has(id)) S.expanded.delete(id); else S.expanded.add(id); }
     selectFeature(id);
@@ -2006,9 +2459,9 @@ const ACTIONS = {
   },
   'create-ok': () => createOk(),
   'create-cancel': () => cancelCreate(),
-  'panel-close': () => { S.panelMode = S.selectedFeature ? 'feature' : 'none'; renderPanel(); },
+  'panel-close': () => closeOver(),
   'open-props': () => openProps(),
-  'open-part': () => { closeMenus(); selectFeature('@part'); },
+  'open-part': () => { closeMenus(); if (isModalOpen()) closeModal(); selectFeature('@part'); },
   'goto-error': () => {
     const e = S.model && S.model.errors[0];
     if (!e) return;
@@ -2063,6 +2516,7 @@ const ACTIONS = {
 
 function bindEvents() {
   document.addEventListener('click', e => {
+    if (S.palette && e.target.id === 'palette-root') { closePalette(); return; } // click beside the palette
     const el = e.target.closest('[data-action]');
     if (!e.target.closest('.drop-menu') && !e.target.closest('[data-action="menu"]')) closeMenus();
     if (!el) return;
@@ -2072,7 +2526,8 @@ function bindEvents() {
     fn(el, e);
   });
 
-  // tree: right click, double click (rename), rename input
+  // tree: right click (menu: modify, rename, delete), double click = modify
+  // (v3 bug: the double click also started the renaming; renaming is F2 or the right-click menu)
   $('#tree').addEventListener('contextmenu', e => {
     const row = e.target.closest('[data-ctx]');
     if (!row) return;
@@ -2082,7 +2537,10 @@ function bindEvents() {
   });
   $('#tree').addEventListener('dblclick', e => {
     const row = e.target.closest('[data-ctx]');
-    if (row && !e.target.closest('input')) startRename(row.dataset.ctx);
+    if (!row || e.target.closest('input')) return;
+    e.preventDefault();
+    const id = row.dataset.ctx;
+    if (!(S.selectedFeature === id && S.panelMode === 'feature')) selectFeature(id);
   });
   $('#tree').addEventListener('keydown', e => {
     if (e.target.id !== 'tree-rename') return;
@@ -2150,24 +2608,58 @@ function bindEvents() {
     }, 120);
   });
 
-  // floating settings window (layout r4): dragged by its title
-  const floatHost = $('#host-float');
-  floatHost.addEventListener('pointerdown', e => {
-    if (e.button !== 0 || !e.target.closest('.panel-top') || e.target.closest('button, input, select, a')) return;
+  // sketch level and sketch tool settings (not simulated: values only kept for the display)
+  $('#bar-tools').addEventListener('change', e => {
+    const k = e.target.dataset && e.target.dataset.sk;
+    if (!k || !S.sketch) return;
+    if (k === 'plane') S.sketch.plane = e.target.value;
+    else S.sketch.opts[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+  });
+
+  // splitter between the tree and the assistant: drag to set the assistant height
+  const split = $('#assist-split');
+  split.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || !S.assist.open) return;
     e.preventDefault();
-    const start = { mx: e.clientX, my: e.clientY, x: floatHost.offsetLeft, y: floatHost.offsetTop };
+    const col = $('#left-pane').getBoundingClientRect();
     const move = ev => {
-      S.floatPos = { x: start.x + ev.clientX - start.mx, y: start.y + ev.clientY - start.my };
-      placeFloat();
+      const h = Math.round(col.bottom - ev.clientY);
+      S.assist.h = Math.max(120, Math.min(h, col.height - 120));
+      $('#assist-box').style.height = S.assist.h + 'px';
     };
     const up = () => {
       document.removeEventListener('pointermove', move);
       document.removeEventListener('pointerup', up);
-      floatHost.classList.remove('dragging');
+      split.classList.remove('dragging');
+      try { localStorage.setItem('oxcad-mock-assist-h', String(S.assist.h)); } catch (err) { /* ignore */ }
     };
-    floatHost.classList.add('dragging');
+    split.classList.add('dragging');
     document.addEventListener('pointermove', move);
     document.addEventListener('pointerup', up);
+  });
+
+  // assistant input: Enter sends, Escape leaves the field
+  const assistBox = $('#assist-box');
+  assistBox.addEventListener('input', e => { if (e.target.id === 'assist-input') S.assist.draft = e.target.value; });
+  assistBox.addEventListener('keydown', e => {
+    if (e.target.id !== 'assist-input') return;
+    if (e.key === 'Enter') { e.preventDefault(); assistSend(e.target.value); }
+    else if (e.key === 'Escape') { e.stopPropagation(); e.target.blur(); }
+  });
+
+  // tool search
+  const palInput = $('#palette-input');
+  palInput.addEventListener('input', () => { if (!S.palette) return; S.palette.q = palInput.value; S.palette.idx = 0; renderPalette(); });
+  palInput.addEventListener('keydown', e => {
+    if (!S.palette) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePalette(); }
+    else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); runPaletteItem(S.palette.idx); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const n = S.palette.items.length;
+      if (n) S.palette.idx = (S.palette.idx + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+      renderPalette();
+    }
   });
 
   // export dialog radio buttons, new part dialog
@@ -2188,13 +2680,28 @@ function bindEvents() {
     const mod = e.ctrlKey || e.metaKey;
     if (e.key === 'Escape') {
       if (isModalOpen()) { ACTIONS['modal-close'](); return; }
+      if (S.palette) { closePalette(); return; }
       closeMenus();
-      if (S.activeSel) { S.activeSel = null; S.pendingEdge = []; renderPanel(); return; }
+      if (S.screen !== 'work') return;
+      // half-picked edge (one face of two): forget that face first
+      if (S.pendingEdge.length) {
+        S.pendingEdge = [];
+        S.selectedFaces = [];
+        if (S.viewerReady) Viewer.setSelection([]);
+        renderPanel(); renderSelCard(); renderStatus();
+        return;
+      }
       if (S.panelMode === 'create') { cancelCreate(); return; }
       if (inField) return;
-      // first the faces selected in the view, then the open settings (= ✓)
+      // up one level of the action bar (settings -> sketch -> tools)
+      if (barLevel() !== 'home') { barBack(); return; }
+      // at the top: the faces selected in the view, then the feature lit in the tree
       if (S.selectedFaces.length) ACTIONS['clear-selection']();
-      else if (S.panelMode !== 'none') selectFeature(null);
+      else if (S.selectedFeature) {
+        S.selectedFeature = null;
+        if (S.viewerReady) Viewer.setFeatureFaces([]);
+        renderTree();
+      }
       return;
     }
     if (isModalOpen()) {
@@ -2208,6 +2715,10 @@ function bindEvents() {
       if (mod && e.key.toLowerCase() === 'n') { e.preventDefault(); openNewPartDialog(); }
       return;
     }
+    if (S.palette) return; // the palette input handles its own keys
+    // tool search: Ctrl+K anywhere, "/" outside a field
+    if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
+    if (e.key === '/' && !inField && !mod) { e.preventDefault(); openPalette(); return; }
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'z' && !inField) { e.preventDefault(); undo(); return; }
     if (mod && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z')) && !inField) { e.preventDefault(); redo(); return; }
     if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); toast(t('toast.autosave')); return; }
@@ -2228,10 +2739,11 @@ function start() {
     if (th === 'light' || th === 'dark') S.theme = th;
     const lg = localStorage.getItem('oxcad-mock-lang');
     if (lg === 'fr' || lg === 'en') S.lang = lg;
-    const ly = localStorage.getItem('oxcad-mock-layout');
-    if (LAYOUTS.includes(ly)) S.layout = ly;
-    S.railIcons = localStorage.getItem('oxcad-mock-rail') === 'icons';
     S.treeCollapsed = localStorage.getItem('oxcad-mock-tree') === 'folded';
+    S.assist.open = localStorage.getItem('oxcad-mock-assist') === 'open';
+    if (localStorage.getItem('oxcad-mock-assist-mode') === 'follow') S.assist.mode = 'follow';
+    const ah = Number(localStorage.getItem('oxcad-mock-assist-h'));
+    if (ah >= 120 && ah <= 2000) S.assist.h = ah;
   } catch (e) { /* ignore */ }
   bindEvents();
   setLang(S.lang);

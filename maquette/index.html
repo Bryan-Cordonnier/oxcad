@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Oxcad — maquette de l'interface (v3)</title>
-  <link rel="stylesheet" href="style.css?v=3">
+  <title>Oxcad — maquette de l'interface (v4)</title>
+  <link rel="stylesheet" href="style.css?v=4">
 </head>
 <body data-theme="dark">
 
@@ -48,11 +48,12 @@
 
 <!-- ================================================================ PART MODELLING -->
 <div id="work" class="screen hidden">
+  <!-- v4: thin top bar, only File, settings, undo/redo, breadcrumb, language, theme (+ the dashed Mock-up menu) -->
   <header class="topbar">
     <button class="brand small-brand" data-action="go-home" data-i18n-title="top.home"><span class="brand-mark">Ox</span></button>
-    <button class="icon-btn" id="btn-tree" data-action="tree-collapse" data-i18n-title="tree.toggle">
-      <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M5.5 8h1.5M5.5 11h1.5M5.5 14h1.5"/></svg></button>
     <button class="menu-btn" data-action="menu" data-menu="file" data-i18n="top.file"></button>
+    <button class="icon-btn" data-action="app-settings" data-i18n-title="top.settings">
+      <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg></button>
     <span class="tb-sep"></span>
     <button class="icon-btn" id="btn-undo" data-action="undo" data-i18n-title="top.undo">
       <svg class="ic" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
@@ -67,7 +68,7 @@
   </header>
 
   <main class="work-main">
-    <!-- left: the feature tree (vertical); in layout R3 the settings replace it while editing -->
+    <!-- left: the column of the part. Top: the tree. Bottom: the assistant, slid under the tree when used -->
     <aside class="pane left-pane" id="left-pane">
       <div class="tree-box" id="tree-box">
         <div class="pane-head"><span data-i18n="tree.title"></span><span class="spacer"></span>
@@ -75,14 +76,21 @@
             <svg class="ic" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button></div>
         <div id="tree" class="tree"></div>
       </div>
-      <div class="host host-left" id="host-left"></div>
+      <div class="assist-split" id="assist-split" data-i18n-title="assist.splitTip"></div>
+      <div class="assist-box" id="assist-box">
+        <button class="pane-head assist-head" data-action="assist-toggle" id="assist-head"></button>
+        <div class="assist-body" id="assist-body"></div>
+        <div class="assist-foot" id="assist-foot"></div>
+      </div>
     </aside>
+    <!-- folded column: a thin strip to open it again -->
+    <div class="left-strip" id="left-strip">
+      <button class="icon-btn" data-action="tree-collapse" data-i18n-title="tree.show">
+        <svg class="ic" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+    </div>
 
-    <!-- centre: 3D view, with the settings band above (R1) or below (R2), or floating (R4) -->
+    <!-- centre: the 3D view only -->
     <section class="center" id="center">
-      <!-- #panel (the settings) is moved by app.js into the host of the chosen layout -->
-      <div class="host host-band host-top" id="host-top"><div id="panel" class="panel"></div></div>
-
       <section class="viewport" id="viewport">
       <div class="view-bar">
         <button class="icon-btn" data-action="view" data-view="iso" data-i18n-title="view.iso">
@@ -104,13 +112,14 @@
       <div id="view-empty" class="view-empty hidden"></div>
       <div id="view-nogl" class="view-empty hidden"><div class="empty-box"><p data-i18n="view.noGl"></p></div></div>
       </section>
-
-      <div class="host host-band host-bottom" id="host-bottom"></div>
-      <div class="host host-float" id="host-float"></div>
     </section>
 
-    <!-- right: the tools, always visible -->
-    <nav class="tool-rail" id="tool-rail"></nav>
+    <!-- right: the action bar, one level at a time: tools > sketch > settings of one tool / feature -->
+    <aside class="action-bar" id="action-bar">
+      <div class="bar-nav" id="bar-nav"></div>
+      <div class="bar-tools" id="bar-tools"></div>
+      <div id="panel" class="panel"></div>
+    </aside>
   </main>
 
   <footer class="statusbar" id="statusbar"></footer>
@@ -121,14 +130,21 @@
 <div id="modal-root" class="modal-root hidden"></div>
 <div id="toasts" class="toasts"></div>
 <div id="hover-tip" class="hover-tip hidden"></div>
+<!-- tool search: "/" or Ctrl+K -->
+<div id="palette-root" class="palette-root hidden">
+  <div class="palette" id="palette">
+    <input id="palette-input" autocomplete="off" spellcheck="false">
+    <div id="palette-list" class="palette-list"></div>
+  </div>
+</div>
 
 <!-- three.js r147 (last release with the UMD build/three.min.js) -->
 <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
 <script>window.THREE || document.write('<script src="https://unpkg.com/three@0.147.0/build/three.min.js"><\/script>');</script>
-<script src="i18n.js?v=3"></script>
-<script src="partdoc.js?v=3"></script>
-<script src="model.js?v=3"></script>
-<script src="viewer.js?v=3"></script>
-<script src="app.js?v=3"></script>
+<script src="i18n.js?v=4"></script>
+<script src="partdoc.js?v=4"></script>
+<script src="model.js?v=4"></script>
+<script src="viewer.js?v=4"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>

@@ -48,3 +48,16 @@
 - `maquette/NOTES.md` réécrit : retiré/simplifié, tableau avant/après, **5 questions pour Bryan**.
 - **Non vérifié par exécution** : la liste blanche refuse `node` (seul `node --version` passe) et il n'y a pas de navigateur. Vérification par relecture (moi + un second agent). J'ai ajouté `maquette/verif/smoke.js` (faux DOM, scénarios, recherche de code visible à l'écran) : **à lancer par Main** : `node maquette/verif/smoke.js maquette fr` puis `en`, et ouvrir `index.html#bracket` (console).
 - Pas de Rust, pas de VM.
+
+---
+
+# Rapport de nuit — 21/12 — Maquette v4, « une seule chose à la fois » (branche `maquette-ui`)
+
+- Disposition de Bryan appliquée : barre du haut fine (Fichier, ⚙ réglages, annuler/rétablir, fil d'Ariane, langue, thème) ; à gauche l'arbre (avec la **Matière**, modifiable ici) et, dessous, l'**assistant** repliable avec séparateur ; au centre la vue 3D seule ; à droite la **barre d'action de 300 px** à niveaux (Outils → Esquisse → outil d'esquisse ; réglages d'une seule fonction avec ✓ ✗ en bas ; « ← Outils / ← Esquisse » ; Échap remonte d'un niveau).
+- Recherche d'outil : `/` ou Ctrl+K. Champ Face / Arêtes actif dès l'ouverture : un clic dans la vue le remplit.
+- Assistant : exemple « congé de 3 mm sur les arêtes du haut » joué pour de vrai (Congé 3 apparaît dans l'arbre) ; mode « discussion » ou « suivi » au choix dans le menu Maquette.
+- Bug v3 corrigé : double-clic dans l'arbre = modifier (plus de renommage) ; renommer = F2 ou clic droit.
+- R1–R4 retirés. Scripts en `?v=4`. NOTES.md à jour (3 questions pour Bryan).
+- **Non vérifié par exécution** : `node` refusé (même `node --check`), pas de navigateur. Relecture complète des parties modifiées. `maquette/verif/smoke.js` étendu (scénarios v4) : **à lancer par Main** (`node maquette/verif/smoke.js maquette fr`, puis `en`) et ouvrir `index.html#bracket` dans Chrome.
+- Incident sans perte : j'ai écrasé ce fichier par erreur au début ; restauré aussitôt avec `git checkout`, puis cette section ajoutée.
+- Pas de Rust, pas de VM. Commit local sur `maquette-ui`, pas de push.

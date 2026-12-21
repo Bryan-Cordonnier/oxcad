@@ -3,7 +3,7 @@
 // leaks of the part text (references, field names, internal names).
 // Usage (from the repository root):  node maquette/verif/smoke.js maquette fr
 //                                    node maquette/verif/smoke.js maquette en
-// Not run by its authors (node was not allowed on their machine, v2 nor v3): to run first.
+// Not run by its authors (node was not allowed on their machine, v2, v3 nor v4): to run first.
 'use strict';
 const fs = require('fs');
 const vm = require('vm');
@@ -27,7 +27,7 @@ function makeEl(name) {
   let html = '', text = '', title = '';
   const listeners = {};
   return {
-    _name: name, dataset: {}, value: '', style: { setProperty() {} }, classList: makeClassList(),
+    _name: name, _listeners: listeners, dataset: {}, value: '', style: { setProperty() {} }, classList: makeClassList(),
     isConnected: true, tagName: 'DIV',
     get innerHTML() { return html; }, set innerHTML(v) { html = String(v); shown.push(['html', name, html]); },
     get textContent() { return text; }, set textContent(v) { text = String(v); shown.push(['text', name, text]); },
@@ -149,21 +149,81 @@ run('menus', `toggleMenu({ dataset: { menu: 'file' }, getBoundingClientRect: () 
 run('lang', `setLang(S.lang === 'fr' ? 'en' : 'fr'); setLang(${JSON.stringify(LANG)}); 1`);
 run('new part', `openNewPartDialog(); document.querySelector('#np-name').value = 'Support'; createPart(true); 1`);
 check('empty part ok', run('ep', 'S.model.ok && S.model.faces.length === 0'));
-// v3: tool rail, the four settings layouts, ✓ / ✗ of an existing feature, folded tree
+// v4: action bar levels (tools > sketch > sketch tool; settings of one feature), palette, assistant
+const q = s => JSON.stringify(s);
+const barTools = 'document.querySelector("#bar-tools").innerHTML';
+const barNav = 'document.querySelector("#bar-nav").innerHTML';
+const panelHtml = 'document.querySelector("#panel").innerHTML';
 run('reopen', 'openBracket(); 1');
-check('rail drawn', run('rl', 'document.querySelector("#tool-rail").innerHTML.includes(\'data-tool="fillet"\')'));
-check('at rest: no settings', run('rest', 'S.panelMode === "none" && document.querySelector("#panel").innerHTML === ""'));
-run('layouts', `for (const id of ['r2', 'r3', 'r4', 'r1']) {
-  setLayout(id); selectFeature('leg_holes'); renderPanel(); selectFeature('@params'); startCreate('fillet'); cancelCreate();
-  openProps(); ACTIONS['panel-close'](); S.panelMode = 'measure'; renderPanel(); selectFeature(null);
-} 1`);
-check('layout kept', run('lk', 'S.layout === "r1" && localStorage.getItem("oxcad-mock-layout") === "r1"'));
+check('home level: tools drawn, no settings', run('bh', `barLevel() === "home" && ${barTools}.includes('data-tool="fillet"') && ${panelHtml} === ""`));
+check('home level: no drawing tools', run('bh2', `!${barTools}.includes('data-tool="line"')`));
+run('sketch', `runTool('sketch'); 1`);
+check('sketch level: only sketch tools + back link', run('sk', `barLevel() === "sketch" && ${barTools}.includes('data-tool="line"') && !${barTools}.includes('data-tool="fillet"') && ${barTools}.includes('sketch-finish') && ${barNav}.includes('bar-back')`));
+run('sketch tool', `runTool('line'); 1`);
+check('sketch tool level: its settings + ok', run('st', `barLevel() === "stool" && ${barTools}.includes('stool-ok')`));
+run('sketch tool back', 'barBack(); 1');
+check('back to the sketch', run('sb', 'barLevel() === "sketch"'));
+for (const id of ['rect', 'circle', 'arc', 'dim', 'constraints']) {
+  run('sketch tool ' + id, `runTool('${id}'); ACTIONS['sketch-relation']({ dataset: { rel: 'tangent' } }); ACTIONS['stool-ok'](); 1`);
+}
+run('sketch back', 'barBack(); 1');
+check('back to the tools', run('sh', 'barLevel() === "home" && !S.sketch'));
+run('edit sketch', `startSketch('profile'); 1`);
+check('existing sketch opened', run('se', 'barLevel() === "sketch" && S.sketch.feature === "profile"'));
+run('finish sketch', `ACTIONS['sketch-finish'](); 1`);
+// a feature: only its settings, ✓ ✗ at the bottom, its selection box active at once
+run('open fillet', `selectFeature('inner_round'); 1`);
+check('edit level: settings only', run('ef', `barLevel() === "edit" && ${barTools} === "" && ${panelHtml}.includes('edit-done') && S.activeSel === "edges"`));
+run('pick edge', `onPick({ name: 'base.side(c)' }); onPick({ name: 'base.side(c)' }); onPick({ name: 'base.side(d)' }); 1`);
+check('clicks fill the active box, it stays active', run('pe2', 'S.activeSel === "edges" && S.pendingEdge.length === 0 && S.model.ok && /edge_between\\(base\\.side\\(c\\), base\\.side\\(d\\)\\)/.test(S.text)'));
+run('measure over', `runTool('measure'); 1`);
+check('measure over a feature: back link to it', run('mo', `S.panelMode === "measure" && S.returnTo === "inner_round" && ${barNav}.includes(${q(FR ? 'Congé 1' : 'Fillet 1')})`));
+run('measure back', 'barBack(); 1');
+check('back to the feature', run('mb', 'S.panelMode === "feature" && S.selectedFeature === "inner_round"'));
+run('feature back', 'barBack(); 1');
+check('feature closed: tools again', run('fb', 'barLevel() === "home" && S.panelMode === "none" && !S.activeSel'));
+run('props alone', `openProps(); barBack(); 1`);
+check('properties closed: tools', run('pa', 'barLevel() === "home" && !S.returnTo'));
+// a new feature from a sketch: back goes to the sketch
+run('create in sketch', `runTool('sketch'); runTool('hole'); 1`);
+check('create from a sketch: back link to it', run('cs', `barLevel() === "edit" && S.activeSel === "face" && ${barNav}.includes(${q(FR ? 'Esquisse' : 'Sketch')})`));
+run('cancel create', 'barBack(); barBack(); 1');
+check('create dropped, sketch left', run('cc', 'barLevel() === "home" && !S.creating && !S.sketch'));
+// tool search
+run('palette', `openPalette(); S.palette.q = ${q(FR ? 'conge' : 'fillet')}; renderPalette(); 1`);
+check('palette finds the fillet first', run('pf', 'S.palette.items.length >= 1 && S.palette.items[0].id === "fillet"'));
+run('palette run', 'runPaletteItem(0); 1');
+check('palette started the fillet', run('pr', '!S.palette && S.panelMode === "create" && S.creating.kind === "fillet"'));
+run('palette params', `cancelCreate(); openPalette(); S.palette.q = 'zzzz'; renderPalette(); closePalette();
+  openPalette(); renderPalette(); runPaletteItem(S.palette.items.findIndex(i => i.cmd === 'params')); 1`);
+check('palette opened the parameters', run('pp2', 'S.selectedFeature === "@params" && S.panelMode === "feature"'));
+run('close params', 'barBack(); 1');
+// tree: double click = modify, never rename (v3 bug)
+const dbl = id => `document.querySelector('#tree')._listeners.dblclick.forEach(fn => fn({ target: { closest: s => s === '[data-ctx]' ? { dataset: { ctx: '${id}' } } : null }, preventDefault() {} }))`;
+run('dblclick', `${dbl('leg_holes')}; ${dbl('leg_holes')}; 1`);
+check('double click opens, does not rename', run('dc', 'S.renaming === null && S.panelMode === "feature" && S.selectedFeature === "leg_holes" && S.activeSel === "face"'));
+run('F2 still renames', `S.renaming = null; startRename('leg_holes'); S.renaming = null; barBack(); 1`);
+// material, changed from the tree
+run('material', `showMaterialMenu(document.querySelector('[data-action="material-menu"]')); ACTIONS['set-material']({ dataset: { mat: 'PLA' } }); 1`);
+check('material changed', run('mt', '/material: PLA/.test(S.text) && S.model.ok'));
+// assistant: the chat example adds the fillet, then follow mode
+run('assist chat', `setAssistMode('chat'); ACTIONS['assist-suggest'](); assistAnswer(t('assist.example')); 1`);
+check('assistant added the fillet', run('as', 'S.model.ok && S.doc.features.filter(f => f.kind === "fillet").length === 3 && S.assist.msgs.length === 2 && S.flash === "fillet1" && !S.assist.busy'));
+check('new fillet in the tree', run('at', `document.querySelector("#tree").innerHTML.includes(${q(FR ? 'Congé 3' : 'Fillet 3')})`));
+run('assist again', `assistSend(${q(FR ? 'ajoute un congé' : 'add a fillet')}); assistAnswer(${q(FR ? 'ajoute un congé' : 'add a fillet')}); assistSend('hello'); assistAnswer('hello'); 1`);
+check('no second fillet', run('a2', 'S.doc.features.filter(f => f.kind === "fillet").length === 3 && S.assist.msgs.length === 6'));
+run('assist follow', `setAssistMode('follow'); ACTIONS['assist-play'](); ACTIONS['assist-stop'](); ACTIONS['assist-toggle'](); ACTIONS['assist-toggle'](); 1`);
+check('follow lines', run('fl', 'S.assist.log.some(l => l.key === "added") && S.assist.log.some(l => l.key === "stopped") && S.assist.open && !S.assist.busy'));
+run('assist offline', `ACTIONS['agent-toggle'](); setAssistMode('chat'); assistSend('test'); ACTIONS['agent-toggle'](); undo(); 1`);
+check('undo removes the fillet', run('au', 'S.doc.features.filter(f => f.kind === "fillet").length === 2'));
+// Oxcad settings, folding of the left column
+run('settings', `ACTIONS['app-settings'](); document.querySelector('#set-theme').value = 'light'; ACTIONS['settings-ok'](); setTheme('dark'); ACTIONS['tree-collapse'](); ACTIONS['tree-collapse'](); 1`);
+check('column open again', run('tr', '!S.treeCollapsed'));
+// ✓ / ✗ of an existing feature (v3, unchanged)
 run('revert', `selectFeature('inner_round'); setFieldValue('radius', '7'); ACTIONS['edit-revert'](); 1`);
 check('✗ restores the feature', run('rv', '/radius: inner_r\\s*\\n/.test(S.text) && S.panelMode === "none" && S.model.ok'));
 run('done', `selectFeature('soft_edges'); setFieldValue('distance', '0.7'); ACTIONS['edit-done'](); 1`);
 check('✓ keeps the change', run('dn', '/distance: 0.7/.test(S.text) && S.panelMode === "none"'));
-run('rail+tree', `ACTIONS['rail-icons'](); ACTIONS['rail-labels'](); ACTIONS['tree-collapse'](); ACTIONS['tree-collapse'](); 1`);
-check('tree open again', run('tr', '!S.treeCollapsed'));
 
 run('home', `showScreen('home'); ACTIONS['toggle-project']({ dataset: { id: 'bracket' } }); 1`);
 
@@ -184,7 +244,7 @@ const FORBIDDEN = [
   /\bsoft_edges\b/, /\bfillet1\b/, /\bhole1\b/, /\bextrude1\b/, /\bcarve1\b/, /\brib(_profile)?\b/, /\bbase\b/, /\bprofile\b/,
   /\bexport_bodies\b/, /\bE0\d{3}\b/, /\bW0\d{3}\b/, /\b(one_side|two_sides|through_next|heat_insert|clearance)\b/,
   /\bmain\b/, /\{\w+\}/, /\bparams\s*\{/, /\bradius:/, /\.part\b/, /\bpart "/, /\bundefined\b/, /\bNaN\b/, /\[object /,
-  /\b(err|field|enum|tool|face|edge|kind|auto|grp|props|status|sel|create|export|view|part|params|tree|menu|mock|top|home|new|toast|measure|points|choice|hole|sketch|agent|prop|bodies|body|plane|facetype|ref|param|panel|chip|ctx|del|sum|tab|warn|hint|common|date|layout|rail|edit)\.[a-zA-Z0-9_]+/,
+  /\b(err|field|enum|tool|face|edge|kind|auto|grp|props|status|sel|create|export|view|part|params|tree|menu|mock|top|home|new|toast|measure|points|choice|hole|sketch|agent|prop|bodies|body|plane|facetype|ref|param|panel|chip|ctx|del|sum|tab|warn|hint|common|date|edit|sk|assist|log|bar|palette|ok|settings)\.[a-zA-Z0-9_]+/,
 ];
 const leaks = new Map();
 for (const [kind, name, s] of shown) {
