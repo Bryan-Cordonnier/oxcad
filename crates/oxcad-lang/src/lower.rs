@@ -1,19 +1,23 @@
 //! Tree -> [`Part`]: what each block and field means. Everything we do not know is an error, never ignored.
 
-use crate::syntax::{SyntaxKind::*, SyntaxNode, lex, span, tokens};
+use crate::files::{Files, sketch_behind};
+use crate::syntax::{SyntaxKind::*, SyntaxNode, compact, lex, span, tokens};
 use oxcad_model::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Words of the language study that have no implementation yet, to tell them from typing mistakes.
-pub(crate) const PLANNED: &[&str] =
-    &["use", "export", "pattern", "rect", "circle", "arc", "repeat", "constrain", "diameter", "face", "offset"];
+pub(crate) const PLANNED: &[&str] = &["pattern", "diameter"];
 
-/// Gives the text of another file.
-pub(crate) type Read<'a> = &'a dyn Fn(&str) -> Result<String, String>;
+/// `export name = positions`: what other parts can read, beside the parameters.
+pub(crate) struct Export {
+    pub name: String,
+    span: Span,
+    pub at: HolePositions,
+}
 
-pub(crate) fn lower(root: &SyntaxNode, read: Option<Read>) -> Result<Part, Vec<Diagnostic>> {
-    let mut lower = Lower { errors: Vec::new(), used: Vec::new() };
-    let part = lower.root(root, read);
+pub(crate) fn lower(root: &SyntaxNode, files: &mut Files) -> Result<(Part, Vec<Export>), Vec<Diagnostic>> {
+    let mut lower = Lower { errors: Vec::new(), used: Vec::new(), positions: HashMap::new() };
+    let part = lower.root(root, files);
     match part {
         Some(part) if lower.errors.is_empty() => Ok(part),
         _ => Err(lower.errors),
@@ -24,6 +28,8 @@ pub(crate) struct Lower {
     errors: Vec<Diagnostic>,
     /// Names given to other parts by `use`.
     used: Vec<String>,
+    /// Positions that they export, by full name: `box.insert_positions`.
+    positions: HashMap<String, Vec<Point2>>,
 }
 
 pub(crate) fn node_span(node: &SyntaxNode) -> Span {
@@ -78,6 +84,10 @@ impl Lower {
         self.errors.push(Diagnostic::new(code, message, span));
     }
 
+    pub(crate) fn error_count(&self) -> usize {
+        self.errors.len()
+    }
+
     pub(crate) fn unknown(&mut self, what: &str, word: &str, span: Span) {
         if PLANNED.contains(&word) {
             self.error("E0103", format!("`{word}` is not supported yet"), span);
@@ -86,7 +96,7 @@ impl Lower {
         }
     }
 
-    fn root(&mut self, root: &SyntaxNode, read: Option<Read>) -> Option<Part> {
+    fn root(&mut self, root: &SyntaxNode, files: &mut Files) -> Option<(Part, Vec<Export>)> {
         let mut children = root.children();
         let block = children.next();
         let Some((block, words)) = block.map(|b| (b.clone(), header(&b))).filter(|(b, words)| {
@@ -104,11 +114,13 @@ impl Lower {
             params: Vec::new(),
             features: Vec::new(),
         };
+        let mut exports = Vec::new();
         let mut seen = HashSet::new();
         for entry in block.children().skip_while(|c| c.kind() == Literal) {
             let word = tokens(&entry).next().map(|t| t.text().to_string()).unwrap_or_default();
             let key = match entry.kind() {
                 Block if word != "params" => header(&entry).get(1).cloned().unwrap_or_default(),
+                Assign => tokens(&entry).nth(1).map(|t| t.text().to_string()).unwrap_or_default(),
                 Statement if word == "use" => tokens(&entry).last().map(|t| t.text().to_string()).unwrap_or_default(),
                 _ => word.clone(),
             };
@@ -123,12 +135,32 @@ impl Lower {
                 }
                 (Field, "material") => part.material = self.field_value(&entry).and_then(|v| self.word(&v)),
                 (Block, "params") => part.params.extend(self.params(&entry)),
-                (Statement, "use") if read.is_some() => part.params.extend(self.use_part(&entry, read)),
+                (Statement, "use") => part.params.extend(self.use_part(&entry, files)),
+                (Assign, "export") => exports.extend(self.export(&entry)),
                 (Block, _) => part.features.extend(self.feature(&entry, &word)),
                 _ => self.unknown("entry", &word, node_span(&entry)),
             }
         }
-        Some(part)
+        for export in &exports {
+            if part.params.iter().any(|p| p.name == export.name) {
+                self.error("E0106", format!("`{}` is already a parameter", export.name), export.span.clone());
+            }
+            if let HolePositions::CentersOf(face) = &export.at
+                && let Err(e) = sketch_behind(&part, face)
+            {
+                self.errors.push(e);
+            }
+        }
+        Some((part, exports))
+    }
+
+    fn export(&mut self, entry: &SyntaxNode) -> Option<Export> {
+        let words: Vec<_> = tokens(entry).map(|t| t.text().to_string()).collect();
+        let ([_, name, _], Some(value)) = (words.as_slice(), entry.first_child()) else {
+            self.error("E0104", "write `export name = [(x, y)]` or `export name = centers_of(face)`", node_span(entry));
+            return None;
+        };
+        Some(Export { name: name.clone(), span: node_span(entry), at: self.positions(&value)? })
     }
 
     fn field_value(&mut self, field: &SyntaxNode) -> Option<SyntaxNode> {
@@ -136,11 +168,11 @@ impl Lower {
     }
 
     /// `use "box.part" as box`: the parameters of that part, already evaluated, named `box.wall`.
-    fn use_part(&mut self, entry: &SyntaxNode, read: Option<Read>) -> Vec<Param> {
+    fn use_part(&mut self, entry: &SyntaxNode, files: &mut Files) -> Vec<Param> {
         let span = node_span(entry);
         let words: Vec<_> = tokens(entry).map(|t| t.text().to_string()).collect();
         let file = entry.first_child().filter(|v| v.kind() == Literal && v.text().to_string().starts_with('"'));
-        let (Some(file), [_, word, alias], Some(read)) = (file, words.as_slice(), read) else {
+        let (Some(file), [_, word, alias]) = (file, words.as_slice()) else {
             self.error("E0104", "write `use \"file.part\" as name`", span);
             return Vec::new();
         };
@@ -151,32 +183,29 @@ impl Lower {
         self.used.push(alias.clone());
         let file = file.text().to_string();
         let file = file.trim_matches('"');
-        let params = read(file).and_then(|text| {
-            let render = |e: &Diagnostic| e.render(file, &text);
-            // shortcut: a used part cannot itself use another one, so there is no loop to detect.
-            let part = crate::load(&text).map_err(|errors| errors.first().map(render).unwrap_or_default())?;
-            let values = Values::new(&part.params).map_err(|e| render(&e))?;
-            let number = |p: Param| {
-                let kind = ExprKind::Param(p.name.clone());
-                let value = values.eval(&Expr { kind, ..p.value }).map_err(|e| render(&e))?;
-                Ok(Param {
-                    name: format!("{alias}.{}", p.name),
-                    value: Expr { kind: ExprKind::Number(value), span: span.clone() },
-                })
-            };
-            part.params.into_iter().map(number).collect::<Result<Vec<_>, String>>()
-        });
-        params.unwrap_or_else(|e| {
-            self.error("E0107", format!("cannot use `{file}`: {e}"), span);
-            Vec::new()
-        })
+        let shared = match files.open(file) {
+            Ok(shared) => shared,
+            Err(e) => {
+                match &files.cycle {
+                    Some(circle) => self.error("E0108", format!("these parts use each other: {circle}"), span),
+                    None => self.error("E0107", format!("cannot use `{file}`: {e}"), span),
+                }
+                return Vec::new();
+            }
+        };
+        self.positions.extend(shared.positions.iter().map(|(name, at)| (format!("{alias}.{name}"), at.clone())));
+        let param = |(name, value): &(String, f64)| Param {
+            name: format!("{alias}.{name}"),
+            value: Expr { kind: ExprKind::Number(*value), span: span.clone() },
+        };
+        shared.params.iter().map(param).collect()
     }
 
     fn params(&mut self, block: &SyntaxNode) -> Vec<Param> {
         let mut params: Vec<Param> = Vec::new();
         for entry in block.children() {
             let name = tokens(&entry).next().map(|t| t.text().to_string()).unwrap_or_default();
-            if entry.kind() != Assign {
+            if entry.kind() != Assign || tokens(&entry).count() != 2 {
                 self.error("E0104", "expected `name = value`", node_span(&entry));
                 continue;
             }
@@ -231,9 +260,7 @@ impl Lower {
                 edges.zip(distance).map(|(edges, distance)| FeatureKind::Chamfer { edges, distance })
             }
         };
-        for (name, span, _) in fields.fields {
-            self.unknown(&format!("field in `{keyword}`:"), &name, span);
-        }
+        self.no_other(fields);
         Some(Feature { name: words[1].clone(), span: head, kind: kind? })
     }
 
@@ -243,7 +270,7 @@ impl Lower {
         for entry in block.children() {
             let Some(name) = tokens(&entry).next() else { continue };
             if entry.kind() != Field {
-                if owner != "sketch" {
+                if !matches!(owner, "sketch" | "repeat") {
                     self.unknown(&format!("entry in `{owner}`:"), name.text(), node_span(&entry));
                 }
                 continue;
@@ -258,7 +285,14 @@ impl Lower {
         Fields { owner: owner.to_string(), owner_span, fields }
     }
 
-    fn optional(&mut self, fields: &mut Fields, name: &str) -> Option<SyntaxNode> {
+    /// Whatever was not taken is unknown.
+    pub(crate) fn no_other(&mut self, fields: Fields) {
+        for (name, span, _) in fields.fields {
+            self.unknown(&format!("field in `{}`:", fields.owner), &name, span);
+        }
+    }
+
+    pub(crate) fn optional(&mut self, fields: &mut Fields, name: &str) -> Option<SyntaxNode> {
         let index = fields.fields.iter().position(|f| f.0 == name)?;
         Some(fields.fields.remove(index).2)
     }
@@ -421,20 +455,7 @@ impl Lower {
 
     fn hole(&mut self, fields: &mut Fields) -> Option<Hole> {
         let face = self.required(fields, "face").and_then(|v| self.face(&v));
-        let at = self.required(fields, "at").and_then(|v| {
-            if v.kind() == Call
-                && let [callee, face] = v.children().collect::<Vec<_>>().as_slice()
-                && callee.text() == "centers_of"
-            {
-                return self.face(face).map(HolePositions::CentersOf);
-            }
-            if v.kind() == Member {
-                let message = format!("`{}`: reading positions from another part is not supported yet", v.text());
-                self.error("E0103", message, node_span(&v));
-                return None;
-            }
-            self.list(&v, Self::point).map(HolePositions::Points)
-        });
+        let at = self.required(fields, "at").and_then(|v| self.positions(&v));
         let size = self.required(fields, "size").map(|v| (v.text().to_string(), node_span(&v)));
         let fit = self.required(fields, "fit");
         let depth = self.optional(fields, "depth");
@@ -479,7 +500,32 @@ impl Lower {
         Some(Hole { face: face?, at: at?, size, diameter, depth, countersink })
     }
 
-    fn face(&mut self, node: &SyntaxNode) -> Option<FaceQuery> {
+    /// `centers_of(face)`, or what [`Self::points`] reads.
+    fn positions(&mut self, node: &SyntaxNode) -> Option<HolePositions> {
+        if node.kind() == Call
+            && let [callee, face] = node.children().collect::<Vec<_>>().as_slice()
+            && callee.text() == "centers_of"
+        {
+            return self.face(face).map(HolePositions::CentersOf);
+        }
+        self.points(node).map(HolePositions::Points)
+    }
+
+    /// `[(x, y), ..]`, or the positions that another part exports.
+    pub(crate) fn points(&mut self, node: &SyntaxNode) -> Option<Vec<ExprPoint>> {
+        if node.kind() != Member {
+            return self.list(node, Self::point);
+        }
+        let name = compact(node);
+        let Some(positions) = self.positions.get(&name) else {
+            self.error("E0201", format!("no part used here exports positions named `{name}`"), node_span(node));
+            return None;
+        };
+        let number = |value| Expr { kind: ExprKind::Number(value), span: node_span(node) };
+        Some(positions.iter().map(|p| p.map(number)).collect())
+    }
+
+    pub(crate) fn face(&mut self, node: &SyntaxNode) -> Option<FaceQuery> {
         // `round.face(edge_between(a, b))`: the face that a fillet or a chamfer put in place of this edge.
         if let Some((feature, call, args)) = member_call(node)
             && call == "face"
@@ -493,13 +539,26 @@ impl Lower {
             let [a, b] = sides.map(Box::new);
             return Some(FaceQuery { name: FaceName { feature, role: FaceRole::Blend(a, b) }, span: node_span(node) });
         }
+        // `h.bore[0]`, `h.floor[0]`: by the position of the hole in its list, from 0.
+        if let [holes, index] = node.children().collect::<Vec<_>>().as_slice()
+            && node.kind() == Index
+            && let Some((feature, role, _)) = member_call(holes).filter(|_| holes.kind() == Member)
+            && let Ok(index) = compact(index).parse()
+            && let Some(role) = match role.as_str() {
+                "bore" => Some(FaceRole::Bore(index)),
+                "floor" => Some(FaceRole::Floor(index)),
+                _ => None,
+            }
+        {
+            return Some(FaceQuery { name: FaceName { feature, role }, span: node_span(node) });
+        }
         let role = match member_call(node) {
             Some((feature, role, args)) => match (role.as_str(), args.as_slice()) {
                 ("start", []) if node.kind() == Member => Some((feature, FaceRole::Start)),
                 ("end", []) if node.kind() == Member => Some((feature, FaceRole::End)),
-                // `side(a)`, or `side(r.bottom)` for one side of a sketch rectangle.
+                // `side(a)`, `side(r.bottom)` for one side of a rectangle, `side(s[0])` in a `repeat`.
                 ("side", [segment]) => {
-                    let name = matches!(segment.kind(), Name | Member).then(|| segment.text().to_string());
+                    let name = matches!(segment.kind(), Name | Member | Index).then(|| compact(segment));
                     name.map(|s| (feature, FaceRole::Side(s)))
                 }
                 ("inside", [face]) => Some((feature, FaceRole::Inside(Box::new(self.face(face)?.name)))),
@@ -508,8 +567,8 @@ impl Lower {
             None => None,
         };
         let Some((feature, role)) = role else {
-            let message = "only the faces `name.start`, `name.end`, `name.side(segment)`, \
-                           `name.inside(face)` and `name.face(edge_between(a, b))` are supported yet";
+            let message = "only the faces `name.start`, `name.end`, `name.side(segment)`, `name.bore[0]`, \
+                           `name.floor[0]`, `name.inside(face)` and `name.face(edge_between(a, b))` are supported yet";
             self.error("E0103", message, node_span(node));
             return None;
         };
@@ -581,16 +640,19 @@ impl Lower {
                 let (left, right) = (self.expr(left), self.expr(right));
                 ExprKind::Binary(op, Box::new(left?), Box::new(right?))
             }
-            (Member, [object]) if self.used.iter().any(|u| *u == object.text().to_string()) => {
-                ExprKind::Param(node.text().to_string())
-            }
-            (Member, _) => {
-                self.error(
-                    "E0103",
-                    format!("`{}`: reading another part is not supported yet", node.text()),
-                    node_span(node),
-                );
-                return None;
+            (Member, [object]) => {
+                let (name, object) = (compact(node), compact(object));
+                if self.positions.contains_key(&name) {
+                    self.error("E0105", format!("`{name}` is a list of positions, not a number"), node_span(node));
+                    return None;
+                }
+                if !self.used.contains(&object) {
+                    let message = format!("`{name}`: no part is named `{object}` here");
+                    let hint = "`use \"file.part\" as name` above gives a name to another part";
+                    self.errors.push(Diagnostic::new("E0201", message, node_span(node)).with_hint(hint));
+                    return None;
+                }
+                ExprKind::Param(name)
             }
             _ => {
                 self.error(

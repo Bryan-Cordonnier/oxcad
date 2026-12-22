@@ -15,7 +15,8 @@ oxcad-model: the types all of them share        oxcad-cli: the `oxcad` command
 |---|---|
 | `Values` | The parameters, evaluated. `eval`, `positive` and `point` turn an `Expr` into numbers. |
 | `Part`, `Feature`, `FeatureKind`, `Expr` | What the text means. One `Feature` = one block = one line of the tree. Values stay expressions. |
-| `Sketch` | Points, curves and constraints, each with a name of its own in the sketch. They refer to each other by index. `Sketch<Expr>` comes from the text, `Sketch<f64>` is evaluated then solved. |
+| `Sketch` | Points, curves and constraints, each with a name of its own in the sketch. They refer to each other by index. `Sketch<Expr>` comes from the text, `Sketch<f64>` is evaluated then solved. Its `rects` become points and curves, after the others, when it is evaluated. |
+| `SketchPlane` | `Named(Plane)`, `Face(FaceQuery)` or `Offset(plane, distance)`. Only the engine can turn it into a `Frame`. |
 | `FaceName` | The only way to designate a face: feature + role. Same type for a query and for a face. Never a number. |
 | `Profile`, `Segment`, `Frame` | Output of the sketch code, input of the kernel. Closed, each segment starts where the previous ends. See below. |
 | `FaceOrigin` | Every kernel operation returns one per output face, in face order. Without it an operation is not accepted. |
@@ -57,17 +58,19 @@ holes. Name the sides of a rectangle `r.bottom`: the language reads `side(r.bott
 - `report.features[i].sketch`: for a sketch, the degrees of freedom left and the names of the constraints in excess.
 - A parameter whose name has a dot (`box.wall`) comes from a `use`: show it, never edit it.
 - Face and edge numbers change at each rebuild: keep names, never numbers.
-- The language reads `start`, `end`, `side(...)`, `inside(...)` (shell) and `face(edge_between(...))` (fillet, chamfer,
-  countersink). It answers an error to `bore[...]` and `floor[...]` (bottom of a blind hole), for now.
+- The language reads back every name of `face_names` but `unnamed`: `start`, `end`, `side(...)`, `inside(...)` (shell),
+  `bore[0]`, `floor[0]` (bottom of a blind hole) and `face(edge_between(...))` (fillet, chamfer, countersink).
 
 ## Entry points
 
 - `oxcad_lang::parse(text)`: lossless tree, never fails. `load(text) -> Result<Part, Vec<Diagnostic>>`.
-- `oxcad_lang::load_with(text, read)`: the same for a part with `use`; `read` returns the text of the other file.
+- `oxcad_lang::load_with(text, read)`: the same for a part with `use`; `read` returns the text of another file, from its
+  path relative to the folder of the part. For a part saved on disk, `read` is `&files_beside(path_of_the_part)`.
 - `oxcad_lang::set_value(text, block, name, value)`: replaces one value. The text is the only truth: the interface
   edits text, then reloads and rebuilds. It never edits a `Part`.
 - `oxcad_engine::build(&Part) -> Result<Build, Diagnostic>`: full rebuild, stops at the first error. `Shape` cannot
   change thread, so run `build` on a worker thread and send `mesh`, `face_names`, `edges` and `report` back.
+- `oxcad_sketch::{evaluate, solve, drag, regions, centroid}`: `regions(sketch, frame)` puts the profiles in that frame.
 - `oxcad_engine::sketch::profiles` (internal): the only door between sketch code and the engine.
 - `oxcad_engine::write_stl(&Mesh, out)`, `write_3mf(&Build, out)`: the 3MF has one object per body.
 - `oxcad_occt`: `extrude`, `revolve`, `Shape::{fillet, chamfer, shell, drill, fuse, cut, common, first_wall, group,
@@ -77,6 +80,21 @@ holes. Name the sides of a rectangle `r.bottom`: the language reads `side(r.bott
 
 - Lengths in mm. A parameter only uses parameters above it. No loops, no conditions.
 - Sketch planes: x, y are the axes named by the plane, so the normal is +Z for XY, -Y for XZ, +X for YZ.
+- `plane: offset(XY, 5)`: parallel, 5 mm along the normal; negative goes the other way.
+- `plane: face(name.end)`: any flat face the language can name, seen from outside: its normal goes out of the matter, so
+  an `extrude` adds on it and a `cut` goes into it. The origin is the point of its plane nearest to the origin of the
+  part, whatever the outline of the face. x is level and y goes up; on a level face, x is X, and y is Y from above, -Y
+  from below. Beware: seen from behind (side facing +Y or -X), x is therefore the opposite of the u of holes.
+- `rect r { center: (x, y), size: (w, h), corner_radius: c }`: sides `r.bottom`, `r.right`, `r.top`, `r.left`; rounded
+  corners `r.corner1` (bottom right) to `r.corner4`, counter-clockwise. A corner of radius 0, or a side that the corners
+  use up, has no face. Constraints cannot hold a `rect` yet.
+- `repeat grid { item circle s { .. } at: [(x, y), ..] }`, or `item rect`: one shape per position, moved by it, named
+  `s[0]`, `s[1]`... in the order of the list: `bosses.side(s[3])`, `bosses.side(r[0].top)`.
+- `export name = centers_of(face)` or `= [(x, y), ..]`: positions that other parts read, in the axes of that face. The
+  parameters need no `export`.
+- `use "box.part" as box`: gives `box.wall` (a parameter) and `box.name` (exported positions, where a list of points is
+  expected). Only `.part` files of the folder of the part or below, each path relative to the file that has it. What
+  `box.part` itself uses is not passed on. Parts that use each other are `E0108`.
 - `start` is the extrusion end at the low side along that normal, `end` the high side.
 - Holes go on any flat face the language can name. Later features do not move them. `depth: through` crosses the whole
   body. Positions `(u, v)`:
@@ -103,7 +121,7 @@ holes. Name the sides of a rectangle `r.bottom`: the language reads `side(r.bott
 
 `E01xx` language, `E02xx` values and references, `E03xx` sketch (`E0304` more than two curves at a corner, `E0305` curves cross or touch, `E0306` arc not round, `E0307` constraints in conflict), `E04xx` faces, edges and bodies, `E05xx` geometry.
 
-`E0107` file of a `use`, `E0405` face not flat, `E0406` face that cannot stop an extrusion, `E0410` unknown body,
+`E0107` file of a `use`, `E0108` parts that use each other, `E0405` face not flat, `E0406` face that cannot stop an extrusion, `E0410` unknown body,
 `E0411` bodies apart, `E0412` contact along an edge or at a point, `E0506` shell too thick, `E0507` solids of one sketch
 that touch, `E0508` axis outside of the sketch plane.
 

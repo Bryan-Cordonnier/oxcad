@@ -54,8 +54,11 @@ part "Box" {
         face: bosses.end
         at: centers_of(bosses.end)
         size: M3
-        fit: heat_insert           // table: diameter 4.0, depth 6 (to check per insert brand)
+        fit: heat_insert           // table: diameter 4.0, depth 6.7 for an insert of 5.7
     }
+
+    // Where the screws of the lid go
+    export insert_positions = centers_of(bosses.end)
 
     // USB cut-out on the front wall
     sketch usb {

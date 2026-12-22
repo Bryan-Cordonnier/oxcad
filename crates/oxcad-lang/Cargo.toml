@@ -7,4 +7,5 @@ license.workspace = true
 
 [dependencies]
 oxcad-model.workspace = true
+oxcad-sketch.workspace = true
 rowan = "0.17"

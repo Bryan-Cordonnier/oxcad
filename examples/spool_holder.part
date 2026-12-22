@@ -6,6 +6,8 @@ part "Spool holder" {
         plate_t = 5
         axle_d = 30
         axle_l = 70
+        sink = 1         // how deep the axle goes into the plate: 0 would touch it along a line only
+        root_r = 3       // goes down to sink + root_r on the ends of the plate: less than plate_t
     }
 
     sketch foot {
@@ -16,7 +18,7 @@ part "Spool holder" {
 
     sketch axle_section {
         plane: XZ
-        circle c { center: (0, axle_d / 2 + plate_t), diameter: axle_d }
+        circle c { center: (0, axle_d / 2 + plate_t - sink), diameter: axle_d }
     }
     extrude axle {
         profile: axle_section
@@ -34,6 +36,6 @@ part "Spool holder" {
 
     fillet axle_root {
         edges: intersection_edges(merge_axle)   // where the axle meets the plate
-        radius: 3
+        radius: root_r
     }
 }

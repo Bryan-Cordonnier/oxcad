@@ -143,3 +143,35 @@ fn mistakes_have_a_position() {
         assert!(errors.iter().any(|e| e.contains(expected)), "missing {expected} in {errors:#?}");
     }
 }
+
+#[test]
+fn mistakes_in_rect_repeat_and_planes() {
+    const TEXT: &str = "part \"x\" { sketch s {
+        plane: offset(face(base.end), 2)
+        rect r { center: (0, 0), size: (4, 2), corner_radius: 1 }
+        repeat grid {
+            item circle c { center: (0, 0), diameter: 1 }
+            at: [(5, 0), (9, 0)]
+        }
+    } }";
+    let s = sketch(TEXT);
+    assert!(matches!(&s.plane, SketchPlane::Offset(on, _) if matches!(**on, SketchPlane::Face(_))));
+    assert_eq!((s.rects.len(), s.curves.len(), s.curves[1].name.as_str()), (1, 2, "c[1]"));
+    for (from, to, expected) in [
+        ("offset(face(base.end), 2)", "offset(XY)", "E0105 at x.part:2:16: expected the plane `XY`"),
+        ("offset(face(base.end), 2)", "base.end", "E0105 at x.part:2:16: expected the plane `XY`"),
+        ("size: (4, 2)", "size: 4", "E0105 at x.part:3:40: expected a point `(x, y)`"),
+        ("corner_radius", "radius", "E0104 at x.part:3:48: unknown field in `rect`: `radius`"),
+        ("item circle c", "circle c", "E0104 at x.part:4:9: `repeat` needs one `item circle name"),
+        ("diameter: 1", "diameter: 1, depth: 3", "E0104 at x.part:5:58: unknown field in `circle`: `depth`"),
+        ("at: [(5, 0), (9, 0)]", "", "E0104 at x.part:4:9: `repeat` needs a field `at`"),
+        ("at: [(5, 0), (9, 0)]", "at: []", "E0105 at x.part:6:17: expected a list"),
+        ("repeat grid", "rect r { center: (9, 9), size: (1, 1) }\n repeat grid", "E0106 at x.part:4:9: rect `r`"),
+        ("repeat grid", "constrain { k: distance(r.top, r.left, 3) }\n repeat grid", "E0103 at x.part:4:33: `r.top`"),
+    ] {
+        let text = TEXT.replacen(from, to, 1);
+        assert_ne!(text, TEXT);
+        let errors: Vec<_> = load(&text).unwrap_err().iter().map(|e| e.render("x.part", &text)).collect();
+        assert_eq!(errors.iter().filter(|e| e.contains(expected)).count(), 1, "{expected} once in {errors:#?}");
+    }
+}

@@ -70,30 +70,18 @@ fn precedence() {
 }
 
 #[test]
-fn unsupported_constructs_are_named_with_their_position() {
-    for (text, expected) in [
-        (
-            BOX,
-            &[
-                "error E0103 at x.part:17:9: `rect` is not supported yet",
-                "error E0103 at x.part:62:16: only the planes XY, XZ and YZ are supported yet",
-            ][..],
-        ),
-        (
-            LID,
-            &[
-                "error E0103 at x.part:4:5: `use` is not supported yet",
-                "error E0103 at x.part:14:9: `rect` is not supported yet",
-            ],
-        ),
-        (SPOOL, &["error E0103 at x.part:13:9: `rect` is not supported yet"]),
-    ] {
-        let errors = errors(text);
-        assert!(errors.iter().all(|e| e.contains("E0103")), "{errors:#?}");
-        for e in expected {
-            assert!(errors.iter().any(|x| x == e), "missing {e} in {errors:#?}");
-        }
+fn examples_are_read() {
+    let read = |file: &str| if file == "box.part" { Ok(BOX.to_string()) } else { Err("no such file".to_string()) };
+    for text in [BOX, LID, SPOOL] {
+        load_with(text, &read).unwrap_or_else(|e| panic!("{e:#?}"));
     }
+}
+
+#[test]
+fn unsupported_constructs_are_named_with_their_position() {
+    let grid = "pattern grid { feature: usb_port }";
+    let text = BOX.replace("    // USB cut-out", &format!("    {grid}\n    // USB cut-out"));
+    assert_eq!(errors(&text), ["error E0103 at x.part:63:5: `pattern` is not supported yet"]);
 }
 
 #[test]
@@ -149,14 +137,109 @@ fn use_reads_the_parameters_of_another_part() {
     for (from, to, expected) in [
         ("box.part", "lost.part", "E0107 at x.part:2:2: cannot use `lost.part`: no such file"),
         ("as box", "box", "E0104 at x.part:2:2: write `use"),
-        ("box.inner", "bax.inner", "E0103 at x.part:4:6"),
+        ("box.inner", "bax.inner", "E0201 at x.part:4:6: `bax.inner`: no part is named `bax` here"),
     ] {
         let text = text.replace(from, to);
         let errors = load_with(&text, &read).unwrap_err();
         assert!(errors.iter().any(|e| e.render("x.part", &text).contains(expected)), "{errors:#?}");
     }
-    // The error of the other file says where it is, and a loop of files ends.
+    // The error of the other file says where it is.
     let broken = load_with(text, &|_| Ok("part \"Box\" { params { a = b } }".into())).unwrap_err();
     assert!(broken[0].message.contains("E0201 at box.part:1:27"), "{broken:#?}");
-    assert!(load_with(text, &|_| Ok(text.to_string())).is_err());
+}
+
+fn part(inside: &str) -> String {
+    format!("part \"x\" {{\n{inside}\n}}")
+}
+
+#[test]
+fn use_stays_in_the_folder_of_the_part() {
+    let asked = std::cell::RefCell::new(Vec::new());
+    let read = |file: &str| {
+        asked.borrow_mut().push(file.to_string());
+        Ok(part(if file == "sub/a.part" {
+            "use \"./deep/b.part\" as b\n params { y = b.x }"
+        } else {
+            "params { x = 3 }"
+        }))
+    };
+    let text = part("use \"sub/a.part\" as a\n use \"sub/deep/b.part\" as b\n params { z = a.y + b.x }");
+    let loaded = load_with(&text, &read).unwrap();
+    // Each file is read once, and what `a` reads in `b` stays its own business.
+    assert_eq!(*asked.borrow(), ["sub/a.part", "sub/deep/b.part"]);
+    assert_eq!(loaded.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["a.y", "b.x", "z"]);
+    for file in ["../a.part", "/etc/a.part", "sub/../../a.part", "C:/a.part", "..\\a.part", "a.txt", "", "sub//a.part"]
+    {
+        let text = part(&format!("use \"{file}\" as a"));
+        let errors = load_with(&text, &|file| panic!("{file} was read")).unwrap_err();
+        assert_eq!(errors[0].code, "E0107", "{file}: {errors:#?}");
+    }
+}
+
+#[test]
+fn parts_that_use_each_other() {
+    let read = |file: &str| Ok(part(if file == "a.part" { "use \"b.part\" as b" } else { "use \"a.part\" as a" }));
+    let errors = load_with(&part("params { x = 1 }\n use \"a.part\" as a"), &read).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    let expected = "these parts use each other: a.part -> b.part -> a.part";
+    assert_eq!((errors[0].code, errors[0].message.as_str()), ("E0108", expected));
+    // An endless chain of different files ends too.
+    let next = |file: &str| Ok(part(&format!("use \"{}x.part\" as a", file.trim_end_matches(".part"))));
+    assert_eq!(load_with(&part("use \"x.part\" as a"), &next).unwrap_err()[0].code, "E0107");
+}
+
+#[test]
+fn exported_positions() {
+    let other = part(
+        "params { r = 2 }
+         sketch s { plane: XY \n circle c { center: (3, 4), diameter: r } \n rect q { center: (9, 9), size: (2, 4) } }
+         extrude e { profile: s, distance: 5 }
+         export spots = centers_of(e.end)
+         export others = [(r, 0), (0, r + 1)]",
+    );
+    load(&other).unwrap();
+    let hole = |at: &str| {
+        part(&format!(
+            "use \"o.part\" as o
+             hole h {{ face: b.end, at: {at}, size: M3, fit: clearance, depth: through }}"
+        ))
+    };
+    let positions = |at: &str| {
+        let part = load_with(&hole(at), &|_| Ok(other.clone())).map_err(|e| e[0].clone())?;
+        let FeatureKind::Hole(hole) = &part.features[0].kind else { panic!() };
+        let HolePositions::Points(points) = &hole.at else { panic!() };
+        let values = Values::new(&part.params).unwrap();
+        Ok::<_, Diagnostic>(points.iter().map(|p| values.point(p).unwrap()).collect::<Vec<_>>())
+    };
+    assert_eq!(positions("o.others"), Ok(vec![[2., 0.], [0., 3.]]));
+    for (found, expected) in positions("o.spots").unwrap().iter().flatten().zip([3., 4., 9., 9.]) {
+        assert!((found - expected).abs() < 1e-9);
+    }
+    assert_eq!(positions("o.nope").unwrap_err().code, "E0201");
+    assert_eq!(positions("[(o.spots, 1)]").unwrap_err().code, "E0105");
+    for (from, to, code) in [
+        ("e.end)", "e.side(c))", "E0405"),
+        ("e.end)", "nope.end)", "E0405"),
+        ("export others", "export r", "E0106"),
+        ("export others", "export spots", "E0106"),
+        ("export others", "export", "E0104"),
+        ("export spots = centers_of(e.end)", "export spots = 4", "E0105"),
+        ("params { r = 2 }", "params { export r = 2 }", "E0104"),
+    ] {
+        let errors = load(&other.replace(from, to)).unwrap_err();
+        assert!(errors.iter().any(|e| e.code == code), "{to}: {errors:#?}");
+    }
+}
+
+#[test]
+fn a_link_does_not_leave_the_folder() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("links");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("project/sub")).unwrap();
+    std::fs::write(root.join("secret.part"), "secret").unwrap();
+    std::fs::write(root.join("project/sub/a.part"), "a").unwrap();
+    std::os::unix::fs::symlink("../secret.part", root.join("project/link.part")).unwrap();
+    let read = oxcad_lang::files_beside(&root.join("project/main.part"));
+    assert_eq!(read("sub/a.part").as_deref(), Ok("a"));
+    assert!(read("link.part").is_err() && read("lost.part").is_err() && read("sub").is_err());
 }
