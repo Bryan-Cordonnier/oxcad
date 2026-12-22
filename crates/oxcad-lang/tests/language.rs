@@ -113,7 +113,7 @@ fn mistakes_have_a_position() {
         ("line b to", "line a to", "E0106 at x.part:19:13: line `a` is defined twice"),
         ("extrude base", "extrude profile", "E0106 at x.part:27:5: `profile` is defined twice"),
         ("w = 30", "w = 30;", "E0101 at x.part:8:15: expected a field"),
-        ("fit: clearance", "fit: tap", "E0103 at x.part:49:14: `fit: tap` is not supported yet"),
+        ("fit: clearance", "fit: loose", "E0105 at x.part:49:14: expected `clearance`, `tap` or `heat_insert`"),
     ] {
         let text = BRACKET.replacen(from, to, 1);
         assert_ne!(text, BRACKET);

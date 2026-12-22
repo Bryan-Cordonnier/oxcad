@@ -16,11 +16,9 @@ pub(crate) const PLANNED: &[&str] = &[
     "repeat",
     "constrain",
     "only_bodies_of",
-    "head",
     "diameter",
     "face",
     "offset",
-    "centers_of",
 ];
 
 pub(crate) fn lower(root: &SyntaxNode) -> Result<Part, Vec<Diagnostic>> {
@@ -382,31 +380,77 @@ impl Lower {
     fn hole(&mut self, fields: &mut Fields) -> Option<Hole> {
         let face = self.required(fields, "face").and_then(|v| self.face(&v));
         let at = self.required(fields, "at").and_then(|v| {
-            if v.kind() == List {
-                return self.list(&v, Self::point).map(HolePositions::Points);
+            if v.kind() == Call
+                && let [callee, face] = v.children().collect::<Vec<_>>().as_slice()
+                && callee.text() == "centers_of"
+            {
+                return self.face(face).map(HolePositions::CentersOf);
             }
-            self.error("E0103", "only a list of points `[(u, v), ...]` is supported here yet", node_span(&v));
-            None
+            if v.kind() == Member {
+                let message = format!("`{}`: reading positions from another part is not supported yet", v.text());
+                self.error("E0103", message, node_span(&v));
+                return None;
+            }
+            self.list(&v, Self::point).map(HolePositions::Points)
         });
-        let size = self.required(fields, "size");
+        let size = self.required(fields, "size").map(|v| (v.text().to_string(), node_span(&v)));
         let fit = self.required(fields, "fit");
         let depth = self.optional(fields, "depth");
-        // Another fit may not need a depth (inserts have their own): report the fit alone.
-        self.only("fit", &fit?, "clearance")?;
-        let Some(depth) = depth else {
-            self.error("E0104", "`hole` needs a field `depth`", fields.owner_span.clone());
+        let head = self.optional(fields, "head").map(|v| self.only("head", &v, "countersunk"));
+        let (size, size_span) = size?;
+        let fit = fit?;
+        let sized = match fit.text().to_string().as_str() {
+            "clearance" => clearance_diameter(&size).map(|d| (d, None)),
+            "tap" => tap_diameter(&size).map(|d| (d, None)),
+            "heat_insert" => heat_insert_hole(&size).map(|(d, depth)| (d, Some(depth))),
+            other => {
+                let message = format!("expected `clearance`, `tap` or `heat_insert`, found `{other}`");
+                self.error("E0105", message, node_span(&fit));
+                return None;
+            }
+        };
+        let Some((diameter, usual_depth)) = sized else {
+            let message = format!("unknown screw size `{size}` for `fit: {}`", fit.text());
+            self.error("E0105", message, size_span);
             return None;
         };
-        self.only("depth", &depth, "through")?;
-        let size = size?;
-        let Some(diameter) = clearance_diameter(&size.text().to_string()) else {
-            self.error("E0105", format!("unknown screw size `{}`", size.text()), node_span(&size));
-            return None;
+        let depth = match (depth, usual_depth) {
+            (Some(value), _) if value.text() == "through" => None,
+            (Some(value), _) => Some(self.expr(&value)?),
+            (None, Some(usual)) => Some(Expr { kind: ExprKind::Number(usual), span: node_span(&fit) }),
+            (None, None) => {
+                self.error("E0104", "`hole` needs a field `depth`", fields.owner_span.clone());
+                return None;
+            }
         };
-        Some(Hole { face: face?, at: at?, size: size.text().to_string(), diameter, depth: None, countersink: None })
+        let countersink = match head {
+            Some(supported) => {
+                supported?;
+                let head = countersink_diameter(&size);
+                if head.is_none() {
+                    self.error("E0105", format!("no countersunk head is known for `{size}`"), size_span);
+                }
+                Some(head?)
+            }
+            None => None,
+        };
+        Some(Hole { face: face?, at: at?, size, diameter, depth, countersink })
     }
 
     fn face(&mut self, node: &SyntaxNode) -> Option<FaceQuery> {
+        // `round.face(edge_between(a, b))`: the face that a fillet or a chamfer put in place of this edge.
+        if let Some((feature, call, args)) = member_call(node)
+            && call == "face"
+            && let [edge] = args.as_slice()
+            && let [callee, a, b] = edge.children().collect::<Vec<_>>().as_slice()
+            && edge.kind() == Call
+            && callee.text() == "edge_between"
+        {
+            let mut sides = [self.face(a)?.name, self.face(b)?.name];
+            sides.sort_by_key(|s| s.to_string());
+            let [a, b] = sides.map(Box::new);
+            return Some(FaceQuery { name: FaceName { feature, role: FaceRole::Blend(a, b) }, span: node_span(node) });
+        }
         let role = match member_call(node) {
             Some((feature, role, args)) => match (role.as_str(), args.as_slice()) {
                 ("start", []) if node.kind() == Member => Some((feature, FaceRole::Start)),
@@ -421,7 +465,8 @@ impl Lower {
             None => None,
         };
         let Some((feature, role)) = role else {
-            let message = "only the faces `name.start`, `name.end` and `name.side(segment)` are supported yet";
+            let message = "only the faces `name.start`, `name.end`, `name.side(segment)` and \
+                           `name.face(edge_between(a, b))` are supported yet";
             self.error("E0103", message, node_span(node));
             return None;
         };

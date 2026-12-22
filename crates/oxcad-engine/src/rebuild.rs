@@ -176,33 +176,11 @@ fn rebuild(
                 format!("{count} edge(s), {size} mm")
             }
             FeatureKind::Hole(hole) => {
-                let HolePositions::Points(at) = &hole.at else {
-                    return Err(unsupported("`centers_of`", feature));
-                };
-                bodies.needed(feature)?;
-                let index = bodies.with_face(&hole.face)?;
-                let current = &mut bodies.list[index].solid;
-                find_face(&current.names, &hole.face)?;
-                let [low, high] = current.shape.bounds().map_err(kernel)?;
-                // Longer than any path through the body.
-                let depth = (0..3).map(|i| high[i] - low[i]).sum();
-                let cylinders = at
-                    .iter()
-                    .map(|at| {
-                        hole_cylinder(&hole.face, &bodies.extrusions, values.point(at)?, hole.diameter / 2., depth)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let op = current.shape.drill(&cylinders).map_err(kernel)?;
-                for (i, at) in at.iter().enumerate() {
-                    if !op.history.contains(&FaceOrigin::Tool(i)) {
-                        let span = at[0].span.start..at[1].span.end;
-                        return Err(Diagnostic::new("E0502", format!("hole {} removes no material", i + 1), span)
-                            .with_hint("positions are measured from the middle of the segment and of the width"));
-                    }
-                }
-                let names = after(&op.history, name, &current.names, &[], None);
-                *current = Solid { shape: op.shape, names };
-                format!("{} hole(s) {}, d {} through", at.len(), hole.size, hole.diameter)
+                let depth = hole.depth.as_ref().map(|d| values.positive("the depth", d)).transpose()?;
+                let count = bodies.drill(feature, hole, depth, &values)?;
+                let depth = depth.map_or("through".to_string(), |d| format!("x {d} mm"));
+                let head = hole.countersink.map_or(String::new(), |d| format!(", countersunk d {d}"));
+                format!("{count} hole(s) {}, d {} {depth}{head}", hole.size, hole.diameter)
             }
             FeatureKind::Shell(_) => return Err(unsupported("`shell`", feature)),
         };
@@ -514,6 +492,110 @@ impl Bodies<'_> {
         Ok(())
     }
 
+    /// Drills screw holes. Returns their number.
+    fn drill(
+        &mut self,
+        feature: &Feature,
+        hole: &Hole,
+        depth: Option<f64>,
+        values: &Values,
+    ) -> Result<usize, Diagnostic> {
+        self.needed(feature)?;
+        let kernel = |e: KernelError| kernel_error(feature, e);
+        let (index, [on_face, normal]) = self.plane(&hole.face)?;
+        // Position of each hole, and where the text gives it.
+        let spots: Vec<(Point3, Span)> = match &hole.at {
+            HolePositions::Points(points) => {
+                let (origin, u, v) = self.hole_axes(&hole.face.name, on_face, normal);
+                let spot = |at: &ExprPoint| {
+                    let [a, b] = values.point(at)?;
+                    let point = std::array::from_fn(|i| origin[i] + a * u[i] + b * v[i]);
+                    Ok((point, at[0].span.start..at[1].span.end))
+                };
+                points.iter().map(spot).collect::<Result<_, _>>()?
+            }
+            HolePositions::CentersOf(face) => {
+                let extrusion = self.extrusions.get(face.name.feature.as_str());
+                let (Some(extrusion), FaceRole::Start | FaceRole::End) = (extrusion, &face.name.role) else {
+                    let message = format!("`{}` has no centres: it is not the end of an extrusion", face.name);
+                    return Err(Diagnostic::new("E0405", message, face.span.clone()));
+                };
+                let center = |profile: &Profile| {
+                    let [x, y] = centroid(profile);
+                    let point = profile.frame.point(x, y, 0.);
+                    // Brought onto the drilled face.
+                    let height = dot(point, normal) - dot(on_face, normal);
+                    (std::array::from_fn(|i| point[i] - height * normal[i]), face.span.clone())
+                };
+                extrusion.profiles.iter().map(center).collect()
+            }
+        };
+        let solid = &mut self.list[index].solid;
+        let [low, high] = solid.shape.bounds().map_err(kernel)?;
+        // Without a depth, longer than any path through the body.
+        let height = depth.unwrap_or_else(|| (0..3).map(|i| high[i] - low[i]).sum());
+        let direction = normal.map(|c| -c);
+        let radius = hole.diameter / 2.;
+        let cylinders: Vec<_> = spots.iter().map(|(base, _)| Cylinder { base: *base, direction, radius, height }).collect();
+        let op = solid.shape.drill(&cylinders).map_err(kernel)?;
+        for (i, (_, span)) in spots.iter().enumerate() {
+            if !op.history.contains(&FaceOrigin::Tool(i)) {
+                let message = format!("hole {} removes no material", i + 1);
+                return Err(Diagnostic::new("E0502", message, span.clone())
+                    .with_hint("see where positions are measured from in the rules of the language"));
+            }
+        }
+        let mut names = after(&op.history, &feature.name, &solid.names, &[], None);
+        for (face, origin) in op.history.iter().enumerate() {
+            if let FaceOrigin::Tool(i) = *origin
+                && op.shape.plane(face).map_err(kernel)?.is_some()
+            {
+                names[face].role = FaceRole::Floor(i);
+            }
+        }
+        *solid = Solid { shape: op.shape, names };
+        if let Some(head) = hole.countersink {
+            solid.countersink(feature, &hole.face.name, (head - hole.diameter) / 2.)?;
+        }
+        Ok(spots.len())
+    }
+
+    /// Origin and axes of the positions on a flat face, in the part. They come from the sketch behind the face, or
+    /// from its plane alone: never from its outline, which other features change.
+    fn hole_axes(&self, face: &FaceName, on_face: Point3, normal: Point3) -> (Point3, Point3, Point3) {
+        if let Some(extrusion) = self.extrusions.get(face.feature.as_str()) {
+            let frame = &extrusion.profiles[0].frame;
+            let segments = || extrusion.profiles.iter().flat_map(|p| &p.segments);
+            match &face.role {
+                FaceRole::Start => return (frame.point(0., 0., extrusion.from), frame.x, frame.y),
+                FaceRole::End => return (frame.point(0., 0., extrusion.to), frame.x, frame.y),
+                FaceRole::Side(name) => {
+                    if let Some(Segment { start, end, .. }) = segments().find(|s| s.name == *name) {
+                        let delta = [end[0] - start[0], end[1] - start[1]];
+                        let length = delta[0].hypot(delta[1]);
+                        let middle = [(start[0] + end[0]) / 2., (start[1] + end[1]) / 2.];
+                        let origin = frame.point(middle[0], middle[1], (extrusion.from + extrusion.to) / 2.);
+                        return (origin, frame.direction(delta.map(|d| d / length)), frame.normal);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Any other flat face: the point nearest to the origin of the part, u level, v upwards (X and Y when the face
+        // itself is level). On a face square to an axis, these are the axes of the sketch plane parallel to it.
+        let origin = normal.map(|c| c * dot(on_face, normal));
+        let [x, y, z] = normal;
+        let level = x.hypot(y);
+        if level < 1e-9 {
+            return (origin, [1., 0., 0.], [0., 1., 0.]);
+        }
+        let mut u = [-y / level, x / level, 0.];
+        if u[0] + u[1] < -1e-9 || ((u[0] + u[1]).abs() <= 1e-9 && u[0] < 0.) {
+            u = u.map(|c| -c);
+        }
+        (origin, u, [-x * z / level, -y * z / level, level])
+    }
+
     /// Removes a solid from every body.
     fn cut(&mut self, feature: &Feature, tool: &Solid) -> Result<(), Diagnostic> {
         let mut found = false;
@@ -616,6 +698,28 @@ impl Solid {
         *self = Solid { shape: op.shape, names };
     }
 
+    /// Widens the mouth of the holes of `feature` on this face into a 90 degree cone, which is a chamfer.
+    fn countersink(&mut self, feature: &Feature, face: &FaceName, size: f64) -> Result<(), Diagnostic> {
+        let kernel = |e: KernelError| kernel_error(feature, e);
+        let edges = self.shape.edges().map_err(kernel)?;
+        let is_bore = |f: usize| {
+            let name = &self.names[f];
+            name.feature == feature.name && matches!(name.role, FaceRole::Bore(_))
+        };
+        let is_mouth = |[a, b]: [usize; 2]| {
+            (self.names[a] == *face && is_bore(b)) || (self.names[b] == *face && is_bore(a))
+        };
+        let mouths: Vec<_> = (0..edges.len()).filter(|e| is_mouth(edges[*e])).collect();
+        let op = self.shape.chamfer(&mouths, size).map_err(|e| {
+            let message = format!("a countersink {size} mm deep does not fit here ({e})");
+            Diagnostic::new("E0505", message, feature.span.clone())
+                .with_hint("it needs a wall thicker than that, and a flat face all around the hole")
+        })?;
+        let names = after(&op.history, &feature.name, &self.names, &edges, None);
+        *self = Solid { shape: op.shape, names };
+        Ok(())
+    }
+
     /// Removes a solid; false when there was nothing to remove.
     fn cut(&mut self, feature: &Feature, tool: &Solid) -> Result<bool, Diagnostic> {
         let kernel = |e: KernelError| kernel_error(feature, e);
@@ -630,40 +734,26 @@ impl Solid {
     }
 }
 
-/// Position of a hole on the side face of an extrusion. The frame comes from the sketch segment, not from the face
-/// as it is now, so a fillet on the side does not move the holes: u from the middle of the segment, along it;
-/// v from the middle of the extrusion, along the sketch normal.
-fn hole_cylinder(
-    face: &FaceQuery,
-    extrusions: &HashMap<&str, Extrusion>,
-    [u, v]: Point2,
-    radius: f64,
-    height: f64,
-) -> Result<Cylinder, Diagnostic> {
-    let side = match &face.name.role {
-        FaceRole::Side(segment) => extrusions
-            .get(face.name.feature.as_str())
-            .and_then(|e| Some((e, e.profiles.iter().find_map(|p| Some((p, p.segments.iter().find(|s| s.name == *segment)?)))?))),
-        _ => None,
-    };
-    let Some((extrusion, (profile, segment))) = side.filter(|(_, (_, s))| s.curve == Curve::Line) else {
-        let message = format!("holes on `{}` are not supported yet, only on a flat `name.side(segment)`", face.name);
-        return Err(Diagnostic::new("E0103", message, face.span.clone()));
-    };
-    let delta = [segment.end[0] - segment.start[0], segment.end[1] - segment.start[1]];
-    let length = delta[0].hypot(delta[1]);
-    let along = [delta[0] / length, delta[1] / length];
-    // Matter is on the left of a counter-clockwise contour.
-    let turn = profile.signed_area().signum();
-    let inward = [-along[1] * turn, along[0] * turn];
-    let middle = [(segment.start[0] + segment.end[0]) / 2., (segment.start[1] + segment.end[1]) / 2.];
-    let frame = &profile.frame;
-    Ok(Cylinder {
-        base: frame.point(middle[0] + u * along[0], middle[1] + u * along[1], (extrusion.from + extrusion.to) / 2. + v),
-        direction: frame.direction(inward),
-        radius,
-        height,
-    })
+/// Centre of the surface inside a contour.
+fn centroid(profile: &Profile) -> Point2 {
+    let mut moment = [0.; 2];
+    for s in &profile.segments {
+        // Triangle from the origin to the chord, plus what is between the chord and the arc.
+        let chord = (s.start[0] * s.end[1] - s.end[0] * s.start[1]) / 2.;
+        for i in 0..2 {
+            moment[i] += chord * (s.start[i] + s.end[i]) / 3.;
+        }
+        if let Curve::Arc { center, sweep } = s.curve {
+            let [x, y] = [s.start[0] - center[0], s.start[1] - center[1]];
+            let bulge = (x * x + y * y) * (sweep - sweep.sin()) / 2.;
+            let (sin, cos) = (sweep / 2.).sin_cos();
+            // Towards the middle of the arc.
+            let out = 2. / 3. * (x * x + y * y) * sin.powi(3);
+            moment[0] += bulge * center[0] + out * (x * cos - y * sin);
+            moment[1] += bulge * center[1] + out * (x * sin + y * cos);
+        }
+    }
+    moment.map(|m| m / profile.signed_area())
 }
 
 #[cfg(test)]
