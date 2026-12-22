@@ -2,7 +2,7 @@ use crate::names::{Merges, after, edge_query, find_edges, find_face};
 use crate::report::{FeatureReport, Report};
 use crate::sketch;
 use oxcad_model::*;
-use oxcad_occt::{Contact, OpResult, Shape, extrude};
+use oxcad_occt::{Contact, OpResult, Shape, extrude, revolve};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -96,17 +96,54 @@ fn rebuild(
             }
             FeatureKind::Extrude(e) => {
                 let profiles = find_sketch(&sketches, &e.profile, &e.profile_span)?;
-                let Extent::Distance(distance) = &e.extent else { return Err(unsupported("`up_to`", feature)) };
-                let distance = values.positive("the distance", distance)?;
-                let (from, to) = match e.direction {
-                    Direction::Forward => (0., distance),
-                    Direction::Backward => (-distance, 0.),
-                    Direction::Symmetric => (-distance / 2., distance / 2.),
+                let (from, to) = match &e.extent {
+                    Extent::Distance(distance) => ends(values.positive("the distance", distance)?, e.direction),
+                    Extent::UpTo(face) => bodies.up_to(face, &profiles[0].frame)?,
                 };
                 let solid = sweep(feature, profiles, |p| extrude(p, from, to))?;
                 bodies.join(feature, solid, &e.body)?;
                 bodies.extrusions.insert(name, Extrusion { profiles: profiles.to_vec(), from, to });
-                format!("{distance} mm")
+                format!("{} mm", rounded(to - from))
+            }
+            FeatureKind::Cut(cut) => {
+                bodies.needed(feature)?;
+                let profiles = find_sketch(&sketches, &cut.profile.name, &cut.profile.span)?;
+                let frame = &profiles[0].frame;
+                let beyond = bodies.reach(frame.origin).map_err(kernel)?;
+                let tool = |(from, to)| sweep(feature, profiles, |p| extrude(p, from, to));
+                let (from, to) = match &cut.depth {
+                    CutDepth::Distance(depth) => ends(values.positive("the depth", depth)?, cut.direction),
+                    CutDepth::Through => (-beyond, beyond),
+                    CutDepth::ThroughNext => {
+                        let way = if cut.direction == Direction::Forward { 1. } else { -1. };
+                        let tool = tool(ends(beyond, cut.direction))?;
+                        let wall = bodies.first_wall(&tool.shape, frame.origin, frame.normal.map(|c| c * way));
+                        let Some(end) = wall.map_err(kernel)? else { return Err(removes_nothing(feature)) };
+                        // shortcut: ends flat, just behind the furthest point of the wall; follow the wall if
+                        // something else ever stands that close behind a curved one.
+                        ends(end + 1e-3, cut.direction)
+                    }
+                };
+                bodies.cut(feature, &tool((from, to))?)?;
+                bodies.extrusions.insert(name, Extrusion { profiles: profiles.to_vec(), from, to });
+                match &cut.depth {
+                    CutDepth::Distance(_) => format!("{} mm deep", rounded(to - from)),
+                    CutDepth::Through => "through".to_string(),
+                    CutDepth::ThroughNext => "through the first wall".to_string(),
+                }
+            }
+            FeatureKind::Revolve(r) => {
+                let profiles = find_sketch(&sketches, &r.profile.name, &r.profile.span)?;
+                let (origin, axis) = axis_in(&profiles[0].frame, r)?;
+                let degrees = r.angle.as_ref().map_or(Ok(360.), |a| values.positive("the angle", a))?;
+                if degrees > 360. {
+                    let message = format!("the angle is at most 360 degrees, it is {degrees}");
+                    let span = r.angle.as_ref().map_or(feature.span.clone(), |a| a.span.clone());
+                    return Err(Diagnostic::new("E0203", message, span));
+                }
+                let solid = sweep(feature, profiles, |p| revolve(p, origin, axis, degrees.to_radians()))?;
+                bodies.join(feature, solid, &r.body)?;
+                format!("{degrees} degrees")
             }
             FeatureKind::Combine(combine) => {
                 bodies.combine(feature, combine)?;
@@ -167,8 +204,6 @@ fn rebuild(
                 *current = Solid { shape: op.shape, names };
                 format!("{} hole(s) {}, d {} through", at.len(), hole.size, hole.diameter)
             }
-            FeatureKind::Cut(_) => return Err(unsupported("`cut`", feature)),
-            FeatureKind::Revolve(_) => return Err(unsupported("`revolve`", feature)),
             FeatureKind::Shell(_) => return Err(unsupported("`shell`", feature)),
         };
         let volume = bodies.volume().map_err(kernel)?;
@@ -234,6 +269,45 @@ fn find_sketch<'a>(
         .get(name)
         .map(Vec::as_slice)
         .ok_or_else(|| Diagnostic::new("E0201", format!("there is no sketch `{name}` above"), span.clone()))
+}
+
+/// Ends of an extrusion along the sketch normal.
+fn ends(distance: f64, direction: Direction) -> (f64, f64) {
+    match direction {
+        Direction::Forward => (0., distance),
+        Direction::Backward => (-distance, 0.),
+        Direction::Symmetric => (-distance / 2., distance / 2.),
+    }
+}
+
+/// For the report: a sum of decimal lengths may end with 0.0000000001.
+fn rounded(length: f64) -> f64 {
+    (length * 1e6).round() / 1e6
+}
+
+fn dot(a: Point3, b: Point3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Origin and direction of the axis in the frame of the sketch.
+fn axis_in(frame: &Frame, revolve: &Revolve) -> Result<(Point2, Point2), Diagnostic> {
+    let axis = match revolve.axis {
+        Axis::X => [1., 0., 0.],
+        Axis::Y => [0., 1., 0.],
+        Axis::Z => [0., 0., 1.],
+    };
+    if dot(axis, frame.normal).abs() > 1e-9 || dot(frame.origin, frame.normal).abs() > 1e-7 {
+        let message = format!("the axis {:?} is not in the plane of the sketch", revolve.axis);
+        return Err(Diagnostic::new("E0508", message, revolve.axis_span.clone())
+            .with_hint("it goes through the origin of the part"));
+    }
+    let origin = [-dot(frame.origin, frame.x), -dot(frame.origin, frame.y)];
+    Ok((origin, [dot(axis, frame.x), dot(axis, frame.y)]))
+}
+
+fn removes_nothing(feature: &Feature) -> Diagnostic {
+    Diagnostic::new("E0502", format!("`{}` removes no material", feature.name), feature.span.clone())
+        .with_hint("a cut goes against the normal of its sketch; `direction: reverse` turns it around")
 }
 
 fn unsupported(what: &str, feature: &Feature) -> Diagnostic {
@@ -438,6 +512,69 @@ impl Bodies<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Removes a solid from every body.
+    fn cut(&mut self, feature: &Feature, tool: &Solid) -> Result<(), Diagnostic> {
+        let mut found = false;
+        for body in &mut self.list {
+            found |= body.solid.cut(feature, tool)?;
+        }
+        if found { Ok(()) } else { Err(removes_nothing(feature)) }
+    }
+
+    /// Far enough from this point to be outside of every body, in any direction.
+    fn reach(&self, from: Point3) -> Result<f64, KernelError> {
+        let mut reach = 0f64;
+        for body in &self.list {
+            let [low, high] = body.solid.shape.bounds()?;
+            reach = reach.max((0..3).map(|i| (low[i] - from[i]).abs().max((high[i] - from[i]).abs())).sum());
+        }
+        Ok(reach + 1.)
+    }
+
+    /// Distance to the back of the first wall in the way of a tool.
+    fn first_wall(&self, tool: &Shape, from: Point3, direction: Point3) -> Result<Option<f64>, KernelError> {
+        let mut first: Option<[f64; 2]> = None;
+        for body in &self.list {
+            if let Some(wall) = body.solid.shape.first_wall(tool, from, direction)?
+                && first.is_none_or(|f| wall[0] < f[0])
+            {
+                first = Some(wall);
+            }
+        }
+        Ok(first.map(|wall| wall[1]))
+    }
+
+    /// Ends of an extrusion that stops at the plane of a face.
+    fn up_to(&self, face: &FaceQuery, frame: &Frame) -> Result<(f64, f64), Diagnostic> {
+        let (_, [point, normal]) = self.plane(face)?;
+        let height = dot(point, frame.normal) - dot(frame.origin, frame.normal);
+        if dot(normal, frame.normal).abs() < 1. - 1e-9 || height.abs() < 1e-6 {
+            let what = if height.abs() < 1e-6 { "in the plane of" } else { "not parallel to" };
+            let message = format!("`{}` is {what} the sketch: the extrusion cannot stop there", face.name);
+            return Err(Diagnostic::new("E0406", message, face.span.clone()));
+        }
+        Ok((height.min(0.), height.max(0.)))
+    }
+
+    /// Body, point and outward normal of a flat face. A face cut in several parts still has a single plane.
+    fn plane(&self, face: &FaceQuery) -> Result<(usize, [Point3; 2]), Diagnostic> {
+        let error = |code, message: String| Diagnostic::new(code, message, face.span.clone());
+        let index = self.with_face(face)?;
+        let Solid { shape, names } = &self.list[index].solid;
+        let mut found: Option<[Point3; 2]> = None;
+        for f in (0..names.len()).filter(|f| names[*f] == face.name) {
+            let plane = shape.plane(f).map_err(|e| error("E0501", format!("geometry kernel: {e}")))?;
+            let Some([point, normal]) = plane else {
+                return Err(error("E0405", format!("`{}` is not flat", face.name)));
+            };
+            if found.is_some_and(|[p, n]| dot(n, normal) < 1. - 1e-9 || (dot(p, n) - dot(point, n)).abs() > 1e-6) {
+                return Err(error("E0402", format!("`{}` names faces in different planes", face.name)));
+            }
+            found = Some([point, normal]);
+        }
+        found.map(|plane| (index, plane)).ok_or_else(|| error("E0401", format!("there is no face `{}`", face.name)))
     }
 
     /// Fillet or chamfer. Returns the number of edges.

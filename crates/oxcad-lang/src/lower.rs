@@ -9,15 +9,12 @@ pub(crate) const PLANNED: &[&str] = &[
     "use",
     "export",
     "shell",
-    "cut",
-    "revolve",
     "pattern",
     "rect",
     "circle",
     "arc",
     "repeat",
     "constrain",
-    "up_to",
     "only_bodies_of",
     "head",
     "diameter",
@@ -166,7 +163,7 @@ impl Lower {
 
     fn feature(&mut self, block: &SyntaxNode, keyword: &str) -> Option<Feature> {
         let head = header_span(block);
-        if !matches!(keyword, "sketch" | "extrude" | "fillet" | "chamfer" | "hole" | "combine") {
+        if !matches!(keyword, "sketch" | "extrude" | "fillet" | "chamfer" | "hole" | "combine" | "cut" | "revolve") {
             self.unknown("feature", keyword, head);
             return None;
         }
@@ -179,6 +176,8 @@ impl Lower {
         let kind = match keyword {
             "sketch" => self.sketch(block, &mut fields).map(FeatureKind::Sketch),
             "extrude" => self.extrude(&mut fields).map(FeatureKind::Extrude),
+            "cut" => self.cut(&mut fields).map(FeatureKind::Cut),
+            "revolve" => self.revolve(&mut fields).map(FeatureKind::Revolve),
             "combine" => self.combine(&mut fields).map(FeatureKind::Combine),
             "hole" => self.hole(&mut fields).map(FeatureKind::Hole),
             "fillet" => {
@@ -253,18 +252,67 @@ impl Lower {
 
     fn extrude(&mut self, fields: &mut Fields) -> Option<Extrude> {
         let profile = self.required(fields, "profile");
-        let direction = self.direction(fields, [Direction::Forward, Direction::Backward]);
         let body = self.body_choice(fields);
-        // `up_to` replaces `distance`: it is reported as unsupported, not as a missing distance.
-        let distance = if fields.fields.iter().any(|f| f.0 == "up_to") {
-            None
-        } else {
-            self.required(fields, "distance").and_then(|v| self.expr(&v))
+        // `up_to` replaces `distance` and `direction`, which are then unknown fields.
+        let (extent, direction) = match self.optional(fields, "up_to") {
+            Some(face) => (self.face(&face).map(Extent::UpTo), Some(Direction::Forward)),
+            None => {
+                let direction = self.direction(fields, [Direction::Forward, Direction::Backward]);
+                let distance = self.required(fields, "distance").and_then(|v| self.expr(&v));
+                (distance.map(Extent::Distance), direction)
+            }
         };
         let profile = profile?;
         let profile_span = node_span(&profile);
-        let extent = Extent::Distance(distance?);
-        Some(Extrude { profile: self.word(&profile)?, profile_span, extent, direction: direction?, body: body? })
+        let profile = self.word(&profile)?;
+        Some(Extrude { profile, profile_span, extent: extent?, direction: direction?, body: body? })
+    }
+
+    fn cut(&mut self, fields: &mut Fields) -> Option<Cut> {
+        let profile = self.required(fields, "profile").and_then(|v| self.reference(&v));
+        let depth = self.required(fields, "depth").and_then(|v| match v.text().to_string().as_str() {
+            "through" => Some(CutDepth::Through),
+            "through_next" => Some(CutDepth::ThroughNext),
+            _ => self.expr(&v).map(CutDepth::Distance),
+        });
+        let given = fields.fields.iter().find(|f| f.0 == "direction").map(|f| f.1.clone());
+        // Into the matter when the sketch is on a face.
+        let direction = self.direction(fields, [Direction::Backward, Direction::Forward])?;
+        match (&depth, given) {
+            (Some(CutDepth::Through), Some(span)) => {
+                self.error("E0104", "`depth: through` cuts on both sides: it takes no `direction`", span);
+            }
+            (Some(CutDepth::ThroughNext), Some(span)) if direction == Direction::Symmetric => {
+                self.error("E0105", "`depth: through_next` goes one way only", span);
+            }
+            _ => {}
+        }
+        Some(Cut { profile: profile?, depth: depth?, direction })
+    }
+
+    fn revolve(&mut self, fields: &mut Fields) -> Option<Revolve> {
+        let profile = self.required(fields, "profile").and_then(|v| self.reference(&v));
+        let axis = self.required(fields, "axis").and_then(|v| {
+            let axis = match v.text().to_string().as_str() {
+                "X" => Axis::X,
+                "Y" => Axis::Y,
+                "Z" => Axis::Z,
+                other => {
+                    let message = format!("expected the axis `X`, `Y` or `Z`, found `{other}`");
+                    self.error("E0105", message, node_span(&v));
+                    return None;
+                }
+            };
+            Some((axis, node_span(&v)))
+        });
+        let angle = self.optional(fields, "angle").map(|v| self.expr(&v));
+        let body = self.body_choice(fields);
+        let (axis, axis_span) = axis?;
+        let angle = match angle {
+            Some(angle) => Some(angle?),
+            None => None,
+        };
+        Some(Revolve { profile: profile?, axis, axis_span, angle, body: body? })
     }
 
     /// `usual` when nothing is written, then `reverse`.
@@ -363,7 +411,11 @@ impl Lower {
             Some((feature, role, args)) => match (role.as_str(), args.as_slice()) {
                 ("start", []) if node.kind() == Member => Some((feature, FaceRole::Start)),
                 ("end", []) if node.kind() == Member => Some((feature, FaceRole::End)),
-                ("side", [segment]) => name_of(segment).map(|s| (feature, FaceRole::Side(s))),
+                // `side(a)`, or `side(r.bottom)` for one side of a sketch rectangle.
+                ("side", [segment]) => {
+                    let name = matches!(segment.kind(), Name | Member).then(|| segment.text().to_string());
+                    name.map(|s| (feature, FaceRole::Side(s)))
+                }
                 _ => None,
             },
             None => None,
