@@ -280,13 +280,36 @@ pub fn block_at(text: &str, at: usize) -> Option<String> {
 
 /// Why a text could not be read or rebuilt. `part` is what this text means, when it could be read.
 pub fn error(lang: Lang, text: &str, part: Option<&Part>, error: &Diagnostic) -> String {
-    let what = dimension_error(lang, text, part, error).unwrap_or_else(|| reason(lang, error.code).to_string());
+    let what = dimension_error(lang, text, part, error).unwrap_or_else(|| match (error.code, error.limit) {
+        ("E0203", Some(limit)) => too_far(lang, text, part, limit),
+        _ => reason(lang, error.code).to_string(),
+    });
     let colon = lang.t(" : ", ": ");
     let block = block_at(text, error.span.start);
     match (part, block.as_deref()) {
         (Some(_), Some("params")) => format!("{}{colon}{what}", lang.t("Paramètres", "Parameters")),
         (Some(part), Some(name)) => format!("{}{colon}{what}", Names::new(text, part).feature(lang, name)),
         _ => what,
+    }
+}
+
+/// Something is out of reach, with the parameter that puts it there when one is too large by itself.
+fn too_far(lang: Lang, text: &str, part: Option<&Part>, limit: f64) -> String {
+    let most = lang.number(limit);
+    let rule = match lang {
+        Lang::Fr => format!("tout doit rester à moins de {most} mm de l'origine."),
+        Lang::En => format!("everything must stay within {most} mm of the origin."),
+    };
+    let large = part.and_then(|part| {
+        let values = Values::new(&part.params).ok()?;
+        let value = |p: &Param| values.eval(&p.value).ok().filter(|v| v.abs() > limit);
+        let (param, value) = part.params.iter().find_map(|p| Some((p, value(p)?)))?;
+        Some((Names::new(text, part).param(lang, &param.name), lang.number(value)))
+    });
+    match (large, lang) {
+        (Some((name, value)), Lang::Fr) => format!("« {name} » vaut {value} mm, c'est trop : {rule}"),
+        (Some((name, value)), Lang::En) => format!("“{name}” is {value} mm, too much: {rule}"),
+        (None, _) => rule,
     }
 }
 
@@ -328,6 +351,10 @@ fn dimension_error(lang: Lang, text: &str, part: Option<&Part>, error: &Diagnost
         _ => given,
     };
     let limit = error.limit;
+    // Within the limit, this value is not what is wrong: the place of the drawing is.
+    if error.code == "E0203" && value > 0. && limit.is_some_and(|l| value < l) {
+        return None;
+    }
     Some(match (error.code, measure) {
         ("E0505", _) => {
             let largest = shown(limit?);

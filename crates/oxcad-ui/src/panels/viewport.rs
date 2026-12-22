@@ -164,7 +164,8 @@ fn status(app: &mut App, ui: &mut egui::Ui, scene: Option<&Scene>) {
     let preview = app.creating.is_some() && app.session.shown().is_some_and(|s| s.0 != document.text());
     card(ui, |ui| match (error, scene) {
         (Some(error), scene) => {
-            if scene.is_some() {
+            // While a sketch was drawn, the volume of the functions after it was not there.
+            if scene.is_some_and(|s| !s.mesh.triangles.is_empty()) {
                 ui.weak(lang.t("La vue montre la dernière pièce valide.", "The view shows the last valid part."));
             }
             ui.colored_label(ERROR, capital(&error));

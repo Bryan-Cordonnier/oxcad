@@ -31,9 +31,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.columns(2, |columns| {
                 let size = [columns[0].available_width(), 30.];
                 let add = Button::new(format!("✔ {}", lang.t("Ajouter", "Add")));
-                let why = lang.t("Les réglages ne sont pas complets.", "The settings are not complete.");
+                let why = creating::not_ready(app);
                 let add = columns[0].add_enabled_ui(ready, |ui| ui.add_sized(size, add)).inner;
-                if add.on_disabled_hover_text(why).clicked() {
+                if add.on_disabled_hover_text(lang.t(why.0, why.1)).clicked() {
                     close = Some(true);
                 }
                 if columns[1].add_sized(size, Button::new(cancel)).clicked() {

@@ -51,8 +51,16 @@ pub fn commands(app: &App) -> Vec<Entry> {
         all.push(entry(Command::Tool(tool), group, lang.t(fr, en), lang.t(hint.0, hint.1), blocked));
     }
     let export = lang.t("Exporter", "Export");
-    let nothing = lang.t("Il n'y a pas encore de volume à exporter.", "There is no volume to export yet.");
-    let blocked = (!app.session.can_export() || app.file_window).then_some(nothing);
+    let busy = lang.t("Une fenêtre de fichier est déjà ouverte.", "A file window is already open.");
+    let busy = app.file_window.then_some(busy);
+    let blocked = busy.or_else(|| {
+        // A tool that needs a volume waits for the same things.
+        let why = creating::blocked(app, Tool::Fillet).unwrap_or((
+            "Ajoutez ou annulez d'abord la fonction en cours.",
+            "Add or cancel the current function first.",
+        ));
+        (!app.session.can_export()).then_some(lang.t(why.0, why.1))
+    });
     for (format, fr, en, hint) in [
         (Format::Stl, "Exporter en STL…", "Export as STL…", lang.t("Pour imprimer", "To print")),
         (
@@ -69,8 +77,6 @@ pub fn commands(app: &App) -> Vec<Entry> {
         all.push(entry(Command::Params, file, lang.t("Paramètres", "Parameters"), "", None));
     }
     all.push(entry(Command::NewPart, file, lang.t("Nouvelle pièce", "New part"), "Ctrl+N", None));
-    let busy = lang.t("Une fenêtre de fichier est déjà ouverte.", "A file window is already open.");
-    let busy = app.file_window.then_some(busy);
     all.push(entry(Command::Open, file, lang.t("Ouvrir une pièce…", "Open a part…"), "Ctrl+O", busy));
     all
 }

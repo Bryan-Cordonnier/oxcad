@@ -178,6 +178,14 @@ pub fn blocked(app: &App, tool: Tool) -> Option<(&'static str, &'static str)> {
             Some(("Il n'y a pas encore de volume.", "There is no volume yet."))
         }
         Tool::Extrude | Tool::Cut if sketches(part, scene).is_empty() => {
+            let mut drawn = scene.report.features.iter().filter_map(|f| f.sketch.as_ref()?.unfinished.as_ref());
+            // An open or an empty drawing is another matter.
+            if drawn.any(|e| !["E0301", "E0303"].contains(&e.code)) {
+                return Some((
+                    "L'esquisse ne peut pas encore servir : ouvrez-la, la raison y est écrite.",
+                    "The sketch cannot be used yet: open it, the reason is written there.",
+                ));
+            }
             Some(("Dessinez d'abord une esquisse fermée.", "Draw a closed sketch first."))
         }
         _ => None,
@@ -285,6 +293,20 @@ fn candidate(app: &App) -> Option<String> {
 /// ✔ is possible: what is shown is what would be written, and it builds.
 pub fn can_add(app: &App) -> bool {
     candidate(app).is_some_and(|c| app.session.shown().is_some_and(|s| s.0 == c) && app.session.is_up_to_date())
+}
+
+/// Why ✔ is not possible.
+pub fn not_ready(app: &App) -> (&'static str, &'static str) {
+    if candidate(app).is_none() {
+        ("Les réglages ne sont pas complets.", "The settings are not complete.")
+    } else if app.session.build_error.is_some() {
+        (
+            "Ces réglages ne vont pas : la raison est en bas de la vue.",
+            "These settings do not work: the reason is at the bottom of the view.",
+        )
+    } else {
+        ("La pièce se reconstruit.", "The part is rebuilding.")
+    }
 }
 
 /// ✔: one change, one step to undo.
