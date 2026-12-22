@@ -78,7 +78,7 @@ holes. Name the sides of a rectangle `r.bottom`: the language reads `side(r.bott
 
 ## Rules of the language
 
-- Lengths in mm. A parameter only uses parameters above it. No loops, no conditions.
+- Lengths in mm, at most 100 m from the origin: beyond, the kernel gives open meshes or never ends. A parameter only uses parameters above it. No loops, no conditions.
 - Sketch planes: x, y are the axes named by the plane, so the normal is +Z for XY, -Y for XZ, +X for YZ.
 - `plane: offset(XY, 5)`: parallel, 5 mm along the normal; negative goes the other way.
 - `plane: face(name.end)`: any flat face the language can name, seen from outside: its normal goes out of the matter, so
@@ -114,6 +114,8 @@ holes. Name the sides of a rectangle `r.bottom`: the language reads `side(r.bott
 - `shell ... only_bodies_of: name` hollows that extrusion as if it was alone: it keeps a wall against its neighbours.
 - A query that finds no face, or several, is an error. The engine never picks one. `up_to` and `hole` accept a face
   that was cut in several parts: they only need its plane.
+- A cut through several bodies leaves the same face name on each: `hole`, `fillet`, `shell`... on that name alone is
+  `E0402`. An edge between two faces that only one body has is found, and a sketch plane or `up_to` only needs the plane.
 - Faces of different features stay apart even when they are in the same plane: each keeps its name.
 - What is not implemented is error `E0103`, never ignored.
 

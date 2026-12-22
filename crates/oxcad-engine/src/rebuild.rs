@@ -10,6 +10,8 @@ use std::ops::Range;
 /// Printing tolerances: distance from the true surface (mm) and turn of one facet (radians).
 const MESH_DEFLECTION: f64 = 0.05;
 const MESH_ANGLE: f64 = 0.2;
+/// 100 m. A screw hole in a cube of 10 km already keeps the kernel busy for minutes, or gives an open mesh.
+const LARGEST: f64 = 1e5;
 
 /// A rebuilt part.
 pub struct Build {
@@ -93,7 +95,7 @@ pub fn build(part: &Part) -> Result<Build, Diagnostic> {
             FeatureKind::Extrude(e) => {
                 let profiles = find_sketch(&sketches, &e.profile, &e.profile_span)?;
                 let (from, to) = match &e.extent {
-                    Extent::Distance(distance) => ends(values.positive("the distance", distance)?, e.direction),
+                    Extent::Distance(distance) => ends(length(&values, "the distance", distance)?, e.direction),
                     Extent::UpTo(face) => bodies.up_to(face, &profiles[0].frame)?,
                 };
                 let solid = sweep(feature, profiles, |p| extrude(p, from, to))?;
@@ -108,7 +110,7 @@ pub fn build(part: &Part) -> Result<Build, Diagnostic> {
                 let beyond = bodies.reach(frame.origin).map_err(kernel)?;
                 let tool = |(from, to)| sweep(feature, profiles, |p| extrude(p, from, to));
                 let (from, to) = match &cut.depth {
-                    CutDepth::Distance(depth) => ends(values.positive("the depth", depth)?, cut.direction),
+                    CutDepth::Distance(depth) => ends(length(&values, "the depth", depth)?, cut.direction),
                     CutDepth::Through => (-beyond, beyond),
                     CutDepth::ThroughNext => {
                         let way = if cut.direction == Direction::Forward { 1. } else { -1. };
@@ -152,24 +154,24 @@ pub fn build(part: &Part) -> Result<Build, Diagnostic> {
                 }
             }
             FeatureKind::Fillet { edges, radius } => {
-                let size = values.positive("the radius", radius)?;
+                let size = length(&values, "the radius", radius)?;
                 let count = bodies.blend(feature, edges, ("radius", size, radius), Shape::fillet)?;
                 format!("{count} edge(s), R{size}")
             }
             FeatureKind::Chamfer { edges, distance } => {
-                let size = values.positive("the distance", distance)?;
+                let size = length(&values, "the distance", distance)?;
                 let count = bodies.blend(feature, edges, ("distance", size, distance), Shape::chamfer)?;
                 format!("{count} edge(s), {size} mm")
             }
             FeatureKind::Hole(hole) => {
-                let depth = hole.depth.as_ref().map(|d| values.positive("the depth", d)).transpose()?;
+                let depth = hole.depth.as_ref().map(|d| length(&values, "the depth", d)).transpose()?;
                 let count = bodies.drill(feature, hole, depth, &values)?;
                 let depth = depth.map_or("through".to_string(), |d| format!("x {d} mm"));
                 let head = hole.countersink.map_or(String::new(), |d| format!(", countersunk d {d}"));
                 format!("{count} hole(s) {}, d {} {depth}{head}", hole.size, hole.diameter)
             }
             FeatureKind::Shell(shell) => {
-                let thickness = values.positive("the thickness", &shell.thickness)?;
+                let thickness = length(&values, "the thickness", &shell.thickness)?;
                 bodies.shell(feature, shell, thickness)?;
                 format!("walls of {thickness} mm, {} open face(s)", shell.open_faces.len())
             }
@@ -237,6 +239,19 @@ fn find_sketch<'a>(
         .get(name)
         .map(Vec::as_slice)
         .ok_or_else(|| Diagnostic::new("E0201", format!("there is no sketch `{name}` above"), span.clone()))
+}
+
+/// Refuses a length, or a position, that is out of reach.
+pub(crate) fn within_reach(what: &str, value: f64, span: &Span) -> Result<f64, Diagnostic> {
+    // Written so that NaN is refused.
+    if value.abs() <= LARGEST {
+        return Ok(value);
+    }
+    Err(Diagnostic::new("E0203", format!("{what} is at most {LARGEST} mm, it is {value}"), span.clone()))
+}
+
+fn length(values: &Values, name: &str, expr: &Expr) -> Result<f64, Diagnostic> {
+    within_reach(name, values.positive(name, expr)?, &expr.span)
 }
 
 /// Ends of an extrusion along the sketch normal.
@@ -355,21 +370,45 @@ impl Bodies<'_> {
         })
     }
 
-    /// The body that has this face.
+    /// The bodies that have this face, at least one: a cut through several leaves the same names on each.
+    fn all_with_face(&self, query: &FaceQuery) -> Result<Vec<usize>, Diagnostic> {
+        let found: Vec<_> = (0..self.list.len()).filter(|i| self.list[*i].solid.names.contains(&query.name)).collect();
+        if found.is_empty() {
+            let all: Vec<_> = self.list.iter().flat_map(|b| b.solid.names.iter().cloned()).collect();
+            find_face(&all, query)?; // always the error
+        }
+        Ok(found)
+    }
+
+    /// The only body that has this face.
     fn with_face(&self, query: &FaceQuery) -> Result<usize, Diagnostic> {
-        if let Some(body) = self.list.iter().position(|b| b.solid.names.contains(&query.name)) {
+        self.single(&query.name, self.all_with_face(query)?, &query.span)
+    }
+
+    fn single(&self, face: &FaceName, bodies: Vec<usize>, span: &Span) -> Result<usize, Diagnostic> {
+        if let [body] = bodies[..] {
             return Ok(body);
         }
-        let all: Vec<_> = self.list.iter().flat_map(|b| b.solid.names.iter().cloned()).collect();
-        find_face(&all, query) // no body has it: always the error
+        let names: Vec<_> = bodies.iter().map(|b| self.list[*b].name.as_str()).collect();
+        let message = format!("`{face}` is on several bodies ({}): which one is meant is ambiguous", names.join(", "));
+        Err(Diagnostic::new("E0402", message, span.clone()))
     }
 
     fn with_edges(&self, query: &EdgeQuery) -> Result<usize, Diagnostic> {
         let span = query.span.clone();
         match &query.kind {
-            EdgeQueryKind::Between(face, _) | EdgeQueryKind::AllOf(face) => {
-                self.with_face(&FaceQuery { name: face.clone(), span })
+            EdgeQueryKind::Between(a, b) => {
+                let [on_a, on_b] =
+                    [a, b].map(|name| self.all_with_face(&FaceQuery { name: name.clone(), span: span.clone() }));
+                let (on_a, on_b) = (on_a?, on_b?);
+                let both: Vec<_> = on_a.iter().copied().filter(|i| on_b.contains(i)).collect();
+                if both.is_empty() {
+                    let message = format!("`{a}` and `{b}` do not touch along an edge: they are on different bodies");
+                    return Err(Diagnostic::new("E0403", message, span));
+                }
+                self.single(a, both, &span)
             }
+            EdgeQueryKind::AllOf(face) => self.with_face(&FaceQuery { name: face.clone(), span }),
             EdgeQueryKind::Intersection(feature) => {
                 let new = |name| self.merges.get(feature).is_some_and(|m| m.iter().any(|[_, new]| new.contains(name)));
                 self.list
@@ -528,13 +567,16 @@ impl Bodies<'_> {
     ) -> Result<usize, Diagnostic> {
         self.needed(feature)?;
         let kernel = |e: KernelError| kernel_error(feature, e);
-        let (index, [on_face, normal]) = self.plane(&hole.face)?;
+        let [on_face, normal] = self.plane(&hole.face)?;
+        let index = self.with_face(&hole.face)?;
         // Position of each hole, and where the text gives it.
         let spots: Vec<(Point3, Span)> = match &hole.at {
             HolePositions::Points(points) => {
                 let (origin, u, v) = self.hole_axes(&hole.face.name, on_face, normal);
                 let spot = |at: &ExprPoint| {
                     let [a, b] = values.point(at)?;
+                    within_reach("a position", a, &at[0].span)?;
+                    within_reach("a position", b, &at[1].span)?;
                     let point = std::array::from_fn(|i| origin[i] + a * u[i] + b * v[i]);
                     Ok((point, at[0].span.start..at[1].span.end))
                 };
@@ -625,12 +667,13 @@ impl Bodies<'_> {
         Ok(match plane {
             SketchPlane::Named(plane) => (*plane).into(),
             SketchPlane::Face(face) => {
-                let (_, [on_face, normal]) = self.plane(face)?;
+                let [on_face, normal] = self.plane(face)?;
                 face_frame(on_face, normal)
             }
             SketchPlane::Offset(from, distance) => {
                 let frame = self.frame(from, values)?;
-                Frame { origin: frame.point(0., 0., values.eval(distance)?), ..frame }
+                let distance = within_reach("the offset", values.eval(distance)?, &distance.span)?;
+                Frame { origin: frame.point(0., 0., distance), ..frame }
             }
         })
     }
@@ -669,7 +712,7 @@ impl Bodies<'_> {
 
     /// Ends of an extrusion that stops at the plane of a face.
     fn up_to(&self, face: &FaceQuery, frame: &Frame) -> Result<(f64, f64), Diagnostic> {
-        let (_, [point, normal]) = self.plane(face)?;
+        let [point, normal] = self.plane(face)?;
         let height = dot(point, frame.normal) - dot(frame.origin, frame.normal);
         if dot(normal, frame.normal).abs() < 1. - 1e-9 || height.abs() < 1e-6 {
             let what = if height.abs() < 1e-6 { "in the plane of" } else { "not parallel to" };
@@ -679,13 +722,15 @@ impl Bodies<'_> {
         Ok((height.min(0.), height.max(0.)))
     }
 
-    /// Body, point and outward normal of a flat face. A face cut in several parts still has a single plane.
-    fn plane(&self, face: &FaceQuery) -> Result<(usize, [Point3; 2]), Diagnostic> {
+    /// Point and outward normal of a flat face. A face cut in several parts, or on several bodies, still has a single
+    /// plane.
+    fn plane(&self, face: &FaceQuery) -> Result<[Point3; 2], Diagnostic> {
         let error = |code, message: String| Diagnostic::new(code, message, face.span.clone());
-        let index = self.with_face(face)?;
-        let Solid { shape, names } = &self.list[index].solid;
+        let solids = self.all_with_face(face)?.into_iter().map(|i| &self.list[i].solid);
+        let faces = solids
+            .flat_map(|s| (0..s.names.len()).filter(move |f| s.names[*f] == face.name).map(move |f| (&s.shape, f)));
         let mut found: Option<[Point3; 2]> = None;
-        for f in (0..names.len()).filter(|f| names[*f] == face.name) {
+        for (shape, f) in faces {
             let plane = shape.plane(f).map_err(|e| error("E0501", format!("geometry kernel: {e}")))?;
             let Some([point, normal]) = plane else {
                 return Err(error("E0405", format!("`{}` is not flat", face.name)));
@@ -695,7 +740,7 @@ impl Bodies<'_> {
             }
             found = Some([point, normal]);
         }
-        found.map(|plane| (index, plane)).ok_or_else(|| error("E0401", format!("there is no face `{}`", face.name)))
+        found.ok_or_else(|| error("E0401", format!("there is no face `{}`", face.name)))
     }
 
     /// Fillet or chamfer; `size` is its name, value and place in the text. Returns the number of edges.
@@ -786,8 +831,9 @@ impl Solid {
         let kernel = |e: KernelError| kernel_error(feature, e);
         let op = self.shape.cut(&tool.shape).map_err(kernel)?;
         let before = self.shape.volume().map_err(kernel)?;
-        // Volumes are only exact to about 12 digits.
-        if before - op.shape.volume().map_err(kernel)? < before * 1e-10 {
+        // The tool leaves a face, unless it takes away a whole piece. Volumes alone are only exact to about 12 digits.
+        let tool_face = |o: &FaceOrigin| matches!(o, FaceOrigin::Kept(i) if *i >= self.names.len());
+        if !op.history.iter().any(tool_face) && before - op.shape.volume().map_err(kernel)? < before * 1e-10 {
             return Ok(false);
         }
         self.become_result(feature, op, &tool.names);
