@@ -65,13 +65,13 @@ struct Bodies<'a> {
 
 /// Rebuilds the part from the first feature to the last. Stops at the first error.
 pub fn build(part: &Part) -> Result<Build, Diagnostic> {
-    rebuild(part, |feature, sketch, values| Ok(vec![sketch::profile(sketch, &feature.span, values)?]))
+    rebuild(part, |feature, sketch, values| sketch::profiles(sketch, &feature.span, values))
 }
 
-/// `contours` turns a sketch into closed contours, all in the same frame.
+/// `surfaces` turns a sketch into profiles, all in the same frame.
 fn rebuild(
     part: &Part,
-    contours: impl Fn(&Feature, &Sketch, &Values) -> Result<Vec<Profile>, Diagnostic>,
+    surfaces: impl Fn(&Feature, &Sketch, &Values) -> Result<Vec<Profile>, Diagnostic>,
 ) -> Result<Build, Diagnostic> {
     let values = Values::new(&part.params)?;
     let mut sketches: HashMap<&str, Vec<Profile>> = HashMap::new();
@@ -85,9 +85,9 @@ fn rebuild(
         let before = bodies.volume().map_err(kernel)?;
         let detail = match &feature.kind {
             FeatureKind::Sketch(sketch) => {
-                let profiles = contours(feature, sketch, &values)?;
-                let segments: usize = profiles.iter().map(|p| p.segments.len()).sum();
-                let detail = match profiles.len() {
+                let profiles = surfaces(feature, sketch, &values)?;
+                let segments: usize = profiles.iter().flat_map(Profile::contours).map(<[_]>::len).sum();
+                let detail = match profiles.iter().flat_map(Profile::contours).count() {
                     1 => format!("closed, {segments} segments"),
                     n => format!("{n} closed contours, {segments} segments"),
                 };
@@ -296,7 +296,7 @@ fn blend_error(what: &str, size: f64, expr: &Expr, e: KernelError) -> Diagnostic
     Diagnostic::new("E0505", message, expr.span.clone()).with_hint(format!("try a smaller {what}"))
 }
 
-/// One solid per contour, all in one shape.
+/// One solid per profile, all in one shape.
 fn sweep(
     feature: &Feature,
     profiles: &[Profile],
@@ -310,9 +310,9 @@ fn sweep(
         all = Some(match all {
             None => Solid { shape: op.shape, names },
             Some(others) => {
-                // shortcut: a contour inside another one is refused, not made a hole; do it when sketches allow it.
+                // Apart in the sketch, but two surfaces turned around an axis may meet.
                 if others.shape.fuse(&op.shape).map_err(kernel)?.0 != Contact::Apart {
-                    let message = "the contours of this sketch touch, overlap or are inside one another";
+                    let message = "the solids made from the surfaces of this sketch touch or overlap";
                     return Err(Diagnostic::new("E0507", message, feature.span.clone()));
                 }
                 let shape = others.shape.group(&op.shape).map_err(kernel)?;
@@ -581,7 +581,7 @@ impl Bodies<'_> {
     fn hole_axes(&self, face: &FaceName, on_face: Point3, normal: Point3) -> (Point3, Point3, Point3) {
         if let Some(extrusion) = self.extrusions.get(face.feature.as_str()) {
             let frame = &extrusion.profiles[0].frame;
-            let segments = || extrusion.profiles.iter().flat_map(|p| &p.segments);
+            let segments = || extrusion.profiles.iter().flat_map(Profile::contours).flatten();
             match &face.role {
                 FaceRole::Start => return (frame.point(0., 0., extrusion.from), frame.x, frame.y),
                 FaceRole::End => return (frame.point(0., 0., extrusion.to), frame.x, frame.y),
@@ -765,10 +765,23 @@ impl Solid {
     }
 }
 
-/// Centre of the surface inside a contour.
+/// Centre of the surface of a profile.
 fn centroid(profile: &Profile) -> Point2 {
+    let (mut area, mut moment) = (0., [0.; 2]);
+    for (i, contour) in profile.contours().enumerate() {
+        // Contours turn either way: count the outer one as positive and the holes as negative.
+        let sign = signed_area(contour).signum() * if i == 0 { 1. } else { -1. };
+        area += sign * signed_area(contour);
+        let own = first_moment(contour);
+        moment = [moment[0] + sign * own[0], moment[1] + sign * own[1]];
+    }
+    moment.map(|m| m / area)
+}
+
+/// Integral of the position over the surface inside a contour, signed like [`signed_area`].
+fn first_moment(contour: &[Segment]) -> Point2 {
     let mut moment = [0.; 2];
-    for s in &profile.segments {
+    for s in contour {
         // Triangle from the origin to the chord, plus what is between the chord and the arc.
         let chord = (s.start[0] * s.end[1] - s.end[0] * s.start[1]) / 2.;
         for i in 0..2 {
@@ -784,7 +797,7 @@ fn centroid(profile: &Profile) -> Point2 {
             moment[1] += bulge * center[1] + out * (x * sin + y * cos);
         }
     }
-    moment.map(|m| m / profile.signed_area())
+    moment
 }
 
 #[cfg(test)]

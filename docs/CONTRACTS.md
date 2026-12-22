@@ -35,9 +35,9 @@ start is any point of it). The kernel refuses a gap over 1e-7 mm, an `end` that 
 surface. A contour may turn either way. An arc gives one curved face, named `feature.side(segment)` like a flat one, and
 that name survives drilling, fillets and chamfers.
 
-A sketch may give several contours: the engine handles a list of `Profile` in one frame, apart from each other (a contour
-inside another one is refused, `E0507`). `sketch::profile` still returns one; `build` in `rebuild.rs` is the only place
-to change. Name the sides of a rectangle `r.bottom`: the language reads `side(r.bottom)`.
+A `Profile` is one piece of surface: an outer contour (`segments`) and the holes in it. A sketch gives a list of them in
+one frame, by `sketch::profiles`. `FaceOrigin::Segment(i)` counts through `Profile::contours()`: outer contour, then
+holes. Name the sides of a rectangle `r.bottom`: the language reads `side(r.bottom)`.
 
 ### What the interface reads in `Build`
 
@@ -67,7 +67,7 @@ to change. Name the sides of a rectangle `r.bottom`: the language reads `side(r.
   edits text, then reloads and rebuilds. It never edits a `Part`.
 - `oxcad_engine::build(&Part) -> Result<Build, Diagnostic>`: full rebuild, stops at the first error. `Shape` cannot
   change thread, so run `build` on a worker thread and send `mesh`, `face_names`, `edges` and `report` back.
-- `oxcad_engine::sketch::profile` (internal): the only door between sketch code and the engine.
+- `oxcad_engine::sketch::profiles` (internal): the only door between sketch code and the engine.
 - `oxcad_engine::write_stl(&Mesh, out)`, `write_3mf(&Build, out)`: the 3MF has one object per body.
 - `oxcad_occt`: `extrude`, `revolve`, `Shape::{fillet, chamfer, shell, drill, fuse, cut, common, first_wall, group,
   solids, edges, plane, volume, bounds, tessellate}`.
@@ -135,8 +135,6 @@ a name starting with `oxcad` and its own `<name> fond` line in the VM's `/var/mn
 
 ## Agreed next (22/12)
 
-1. Geometry: `Profile` accepts inner contours (holes) and several outer contours. The sketch code already finds them and
-   answers `E0103` until then.
-2. Geometry, with the sketch code: `Report` carries the degrees of freedom left and the constraints in excess, lost
+1. Geometry, with the sketch code: `Report` carries the degrees of freedom left and the constraints in excess, lost
    today at `sketch::profile`.
-3. Interface: `set_value` reaches a dimension written in `constrain`, and the positions after a drag are written back.
+2. Interface: `set_value` reaches a dimension written in `constrain`, and the positions after a drag are written back.

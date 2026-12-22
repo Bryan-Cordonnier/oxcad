@@ -1,4 +1,4 @@
-use oxcad_model::{Curve, Cylinder, FaceOrigin, Frame, Plane, Profile, Segment};
+use oxcad_model::{Curve, Cylinder, FaceOrigin, Frame, Plane, Profile, Segment, signed_area};
 use oxcad_occt::{Contact, OpResult, extrude, revolve};
 use std::f64::consts::{PI, TAU};
 
@@ -6,7 +6,7 @@ use std::f64::consts::{PI, TAU};
 fn cuboid() -> OpResult {
     let corners = [[0., 0.], [40., 0.], [40., 30.], [0., 30.]];
     let segments = (0..4).map(|i| Segment::line(i.to_string(), corners[i], corners[(i + 1) % 4])).collect();
-    extrude(&Profile { frame: Frame::from(Plane::XY), segments }, 0., 50.).unwrap()
+    extrude(&Profile { frame: Frame::from(Plane::XY), segments, holes: vec![] }, 0., 50.).unwrap()
 }
 
 fn face(op: &OpResult, origin: FaceOrigin) -> usize {
@@ -47,7 +47,7 @@ fn extrusion_volume_bounds_and_history() {
 fn clockwise_profile_gives_the_same_solid() {
     let corners = [[0., 0.], [0., 30.], [40., 30.], [40., 0.]];
     let segments = (0..4).map(|i| Segment::line(i.to_string(), corners[i], corners[(i + 1) % 4])).collect();
-    let op = extrude(&Profile { frame: Frame::from(Plane::XY), segments }, 0., 50.).unwrap();
+    let op = extrude(&Profile { frame: Frame::from(Plane::XY), segments, holes: vec![] }, 0., 50.).unwrap();
     close(op.shape.volume().unwrap(), 60_000.);
     let mesh = op.shape.tessellate(0.1, 0.2).unwrap();
     assert!(mesh.is_watertight());
@@ -95,7 +95,7 @@ fn opencascade_failures_are_errors_not_crashes() {
 
 fn profile(segments: Vec<Segment>) -> Profile {
     // XZ: its normal is -Y, so a mistake on the direction of arcs would show.
-    Profile { frame: Frame::from(Plane::XZ), segments }
+    Profile { frame: Frame::from(Plane::XZ), segments, holes: vec![] }
 }
 
 /// The face made from segment `index` is on the cylinder of this radius around (x, z), as high as the extrusion.
@@ -131,7 +131,7 @@ fn arcs_bulge_out_or_in() {
         Segment::line("back", [0., 20.], [0., 0.]),
     ]);
     for (profile, area) in [(&round_end, 800. + 50. * PI), (&notch, 800. - 50. * PI)] {
-        close(profile.signed_area(), area);
+        close(signed_area(&profile.segments), area);
         let op = extrude(profile, -5., 5.).unwrap();
         close(op.shape.volume().unwrap(), area * 10.);
         assert_eq!(op.history.len(), profile.segments.len() + 2);
@@ -147,7 +147,7 @@ fn arcs_bulge_out_or_in() {
 fn full_circle_is_one_segment_and_one_side_face() {
     for sweep in [TAU, -TAU] {
         let disc = profile(vec![Segment::arc("rim", [13., 4.], [3., 4.], sweep)]);
-        close(disc.signed_area() * sweep.signum(), 100. * PI);
+        close(signed_area(&disc.segments) * sweep.signum(), 100. * PI);
         let op = extrude(&disc, 0., 10.).unwrap();
         close(op.shape.volume().unwrap(), 1000. * PI);
         assert_eq!(op.history.len(), 3);
@@ -183,7 +183,7 @@ fn block(low: [f64; 3], size: [f64; 3]) -> OpResult {
     let [x, y, z] = low;
     let corners = [[x, y], [x + size[0], y], [x + size[0], y + size[1]], [x, y + size[1]]];
     let segments = (0..4).map(|i| Segment::line(i.to_string(), corners[i], corners[(i + 1) % 4])).collect();
-    extrude(&Profile { frame: Frame::from(Plane::XY), segments }, z, z + size[2]).unwrap()
+    extrude(&Profile { frame: Frame::from(Plane::XY), segments, holes: vec![] }, z, z + size[2]).unwrap()
 }
 
 /// Cylinder lying along Y from y = -10 to 10, centred at x = 0 and at this height.
@@ -391,4 +391,40 @@ fn a_merge_does_not_split_faces() {
     assert_eq!(op.history.len(), 6 + 5);
     assert!(!op.history.contains(&FaceOrigin::Unknown));
     assert!(op.shape.tessellate(0.05, 0.2).unwrap().is_watertight());
+}
+
+#[test]
+fn holes_in_a_profile() {
+    let square = |low: f64, high: f64, turn: bool| {
+        let mut points = [[low, low], [high, low], [high, high], [low, high]];
+        if turn {
+            points.reverse();
+        }
+        (0..4).map(|i| Segment::line(format!("{low}.{i}"), points[i], points[(i + 1) % 4])).collect::<Vec<_>>()
+    };
+    let round = |x: f64, sweep: f64| vec![Segment::arc("round", [x + 2., 40.], [x, 40.], sweep)];
+    let with = |outer: Vec<Segment>, holes: Vec<Vec<Segment>>| Profile { holes, ..profile(outer) };
+    // Contours may turn either way.
+    for turn in [false, true] {
+        for sweep in [TAU, -TAU] {
+            let plate = with(square(10., 50., turn), vec![square(20., 30., !turn), round(40., sweep)]);
+            let area = 1600. - 100. - 4. * PI;
+            let op = extrude(&plate, -1., 4.).unwrap();
+            close(op.shape.volume().unwrap(), area * 5.);
+            assert_eq!(op.history.len(), 4 + 4 + 1 + 2);
+            for i in 0..9 {
+                face(&op, FaceOrigin::Segment(i));
+            }
+            assert!(op.shape.tessellate(0.05, 0.2).unwrap().is_watertight());
+            // Pappus, around the Z axis: the middle of the surface is not at 30.
+            let moment = 1600. * 30. - 100. * 25. - 4. * PI * 40.;
+            let op = revolve(&plate, [0., 0.], [0., 1.], TAU).unwrap();
+            close(op.shape.volume().unwrap(), TAU * moment);
+            assert!(!op.history.contains(&FaceOrigin::Unknown), "{:?}", op.history);
+            assert!(op.shape.tessellate(0.05, 0.2).unwrap().is_watertight());
+        }
+    }
+    assert!(extrude(&with(square(10., 50., false), vec![square(60., 70., false)]), 0., 1.).is_err());
+    assert!(extrude(&with(square(10., 50., false), vec![square(40., 70., false)]), 0., 1.).is_err());
+    assert!(extrude(&with(square(10., 50., false), vec![vec![]]), 0., 1.).is_err());
 }

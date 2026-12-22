@@ -18,7 +18,10 @@ pub(crate) fn after(
     let role = |origin: &FaceOrigin| match *origin {
         FaceOrigin::Start => FaceRole::Start,
         FaceOrigin::End => FaceRole::End,
-        FaceOrigin::Segment(i) => profile.map_or(FaceRole::Unnamed, |p| FaceRole::Side(p.segments[i].name.clone())),
+        FaceOrigin::Segment(i) => {
+            let segment = profile.and_then(|p| p.contours().flatten().nth(i));
+            segment.map_or(FaceRole::Unnamed, |s| FaceRole::Side(s.name.clone()))
+        }
         FaceOrigin::Tool(i) => FaceRole::Bore(i),
         FaceOrigin::Face(i) => FaceRole::Inside(Box::new(before[i].clone())),
         FaceOrigin::Edge(i) => {
@@ -197,7 +200,7 @@ mod tests {
             }
         };
         for (segments, x) in [(disc, 0.), (slot, 40.)] {
-            let profile = Profile { frame: Frame::from(Plane::XY), segments };
+            let profile = Profile { frame: Frame::from(Plane::XY), segments, holes: vec![] };
             let op = extrude(&profile, 0., 20.).unwrap();
             let names = after(&op.history, "base", &[], &[], Some(&profile));
             on_cylinder(&op.shape, &names, "base.side(rim)", x, 10.);

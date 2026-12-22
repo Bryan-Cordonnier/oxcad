@@ -32,6 +32,7 @@
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Wire.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
@@ -146,8 +147,8 @@ Output blend(const Shape &in, Builder &op, rust::Slice<const size_t> edges, doub
   return out.take();
 }
 
-// The flat face inside a closed contour, and the edge of each segment.
-TopoDS_Face contour_face(rust::Slice<const Segment> segments, const Point &normal, std::vector<TopoDS_Edge> &edges) {
+// A closed contour; adds the edge of each segment to `edges`.
+TopoDS_Wire contour(rust::Slice<const Segment> segments, const Point &normal, std::vector<TopoDS_Edge> &edges) {
   std::vector<TopoDS_Vertex> vertices;
   for (const Segment &s : segments)
     vertices.push_back(BRepBuilderAPI_MakeVertex(pnt(s.start)));
@@ -167,7 +168,29 @@ TopoDS_Face contour_face(rust::Slice<const Segment> segments, const Point &norma
     }
     wire.Add(edges.back());
   }
-  return BRepBuilderAPI_MakeFace(gp_Pln(pnt(segments[0].start), gp_Dir(vec(normal))), wire.Wire());
+  return wire.Wire();
+}
+
+// The flat face inside the first contour and outside the others, and the edge of each segment.
+TopoDS_Face contour_face(const Outline &outline, const Point &normal, std::vector<TopoDS_Edge> &edges) {
+  rust::Slice<const Segment> segments(outline.segments.data(), outline.segments.size());
+  size_t first = 0;
+  auto next = [&](size_t count) {
+    first += count;
+    return contour(rust::Slice<const Segment>(segments.data() + first - count, count), normal, edges);
+  };
+  gp_Pln plane(pnt(segments[0].start), gp_Dir(vec(normal)));
+  BRepBuilderAPI_MakeFace face(plane, next(outline.contours[0].count));
+  for (size_t i = 1; i < outline.contours.size(); i++) {
+    TopoDS_Wire hole = next(outline.contours[i].count);
+    // Around the matter, so the other way than the outer contour, which MakeFace turns counter-clockwise.
+    if (outline.contours[i].counter_clockwise)
+      hole.Reverse();
+    face.Add(hole);
+  }
+  if (!BRepCheck_Analyzer(face.Face()).IsValid())
+    throw std::runtime_error("the contours do not enclose a surface");
+  return face;
 }
 
 template <typename Sweep> Output swept(Sweep &op, const std::vector<TopoDS_Edge> &edges) {
@@ -199,17 +222,17 @@ template <typename Sweep> Output swept(Sweep &op, const std::vector<TopoDS_Edge>
 
 } // namespace
 
-Output extrude(rust::Slice<const Segment> segments, const Point &normal, const Point &sweep) {
+Output extrude(const Outline &outline, const Point &normal, const Point &sweep) {
   std::vector<TopoDS_Edge> edges;
-  TopoDS_Face face = contour_face(segments, normal, edges);
+  TopoDS_Face face = contour_face(outline, normal, edges);
   BRepPrimAPI_MakePrism op(face, vec(sweep));
   return swept(op, edges);
 }
 
-Output revolve(rust::Slice<const Segment> segments, const Point &normal, const Point &origin, const Point &axis,
+Output revolve(const Outline &outline, const Point &normal, const Point &origin, const Point &axis,
                double angle) {
   std::vector<TopoDS_Edge> edges;
-  TopoDS_Face face = contour_face(segments, normal, edges);
+  TopoDS_Face face = contour_face(outline, normal, edges);
   gp_Ax1 around(pnt(origin), gp_Dir(vec(axis)));
   // Without an angle the ends are really joined, instead of two faces at the same place.
   if (angle >= 2 * M_PI - 1e-9) {

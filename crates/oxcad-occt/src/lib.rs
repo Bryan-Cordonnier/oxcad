@@ -4,7 +4,7 @@
 //! valid for the shape they come from.
 
 use cxx::UniquePtr;
-use oxcad_model::{Curve, Cylinder, FaceOrigin, KernelError, Mesh, Point2, Point3, Profile, Segment};
+use oxcad_model::{Curve, Cylinder, FaceOrigin, KernelError, Mesh, Point2, Point3, Profile, Segment, signed_area};
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 
@@ -19,6 +19,16 @@ mod ffi {
         center: Point,
         /// 0 for a line.
         sweep: f64,
+    }
+    struct Contour {
+        /// Number of its segments.
+        count: usize,
+        counter_clockwise: bool,
+    }
+    /// The outer contour, then the holes.
+    struct Outline {
+        segments: Vec<Segment>,
+        contours: Vec<Contour>,
     }
     struct Tool {
         base: Point,
@@ -75,8 +85,8 @@ mod ffi {
     unsafe extern "C++" {
         include!("oxcad-occt/cpp/facade.h");
         type Shape;
-        fn extrude(segments: &[Segment], normal: &Point, sweep: &Point) -> Result<Output>;
-        fn revolve(segments: &[Segment], normal: &Point, origin: &Point, axis: &Point, angle: f64) -> Result<Output>;
+        fn extrude(outline: &Outline, normal: &Point, sweep: &Point) -> Result<Output>;
+        fn revolve(outline: &Outline, normal: &Point, origin: &Point, axis: &Point, angle: f64) -> Result<Output>;
         fn fillet(shape: &Shape, edges: &[usize], radius: f64) -> Result<Output>;
         fn chamfer(shape: &Shape, edges: &[usize], distance: f64) -> Result<Output>;
         fn shell(shape: &Shape, open: &[usize], thickness: f64) -> Result<Output>;
@@ -148,8 +158,8 @@ const TOLERANCE: f64 = 1e-7;
 fn check(profile: &Profile) -> Result<(), KernelError> {
     let error = |s: &Segment, what: &str| Err(KernelError(format!("segment `{}` {what}", s.name)));
     let same = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < TOLERANCE;
-    for (i, s) in profile.segments.iter().enumerate() {
-        if !same(s.end, profile.segments[(i + 1) % profile.segments.len()].start) {
+    for (contour, i, s) in profile.contours().flat_map(|c| c.iter().enumerate().map(move |(i, s)| (c, i, s))) {
+        if !same(s.end, contour[(i + 1) % contour.len()].start) {
             return error(s, "does not end where the next one starts");
         }
         match s.curve {
@@ -167,7 +177,7 @@ fn check(profile: &Profile) -> Result<(), KernelError> {
         }
     }
     // An empty profile has no area either.
-    if profile.signed_area().abs() < TOLERANCE {
+    if profile.contours().any(|c| signed_area(c).abs() < TOLERANCE) {
         return Err(KernelError("the profile encloses no surface".into()));
     }
     Ok(())
@@ -178,7 +188,7 @@ pub fn extrude(profile: &Profile, from: f64, to: f64) -> Result<OpResult, Kernel
     check(profile)?;
     let normal = profile.frame.normal;
     let sweep = normal.map(|c| c * (to - from));
-    finish(ffi::extrude(&segments(profile, from), &ffi::Point { xyz: normal }, &ffi::Point { xyz: sweep }))
+    finish(ffi::extrude(&outline(profile, from), &ffi::Point { xyz: normal }, &ffi::Point { xyz: sweep }))
 }
 
 /// Turns a closed profile around an axis of its plane, given in frame coordinates, by `angle` radians up to a full
@@ -195,7 +205,7 @@ pub fn revolve(profile: &Profile, origin: Point2, axis: Point2, angle: f64) -> R
     }
     let point = |xyz| ffi::Point { xyz };
     finish(ffi::revolve(
-        &segments(profile, 0.),
+        &outline(profile, 0.),
         &point(profile.frame.normal),
         &point(profile.frame.point(origin[0], origin[1], 0.)),
         &point(profile.frame.direction(axis)),
@@ -227,19 +237,20 @@ fn sides(profile: &Profile, origin: Point2, axis: Point2) -> [f64; 2] {
     range
 }
 
-fn segments(profile: &Profile, height: f64) -> Vec<ffi::Segment> {
+fn outline(profile: &Profile, height: f64) -> ffi::Outline {
     let point = |[x, y]: Point2| ffi::Point { xyz: profile.frame.point(x, y, height) };
-    profile
-        .segments
-        .iter()
-        .map(|s| {
-            let (center, sweep) = match s.curve {
-                Curve::Line => (s.start, 0.),
-                Curve::Arc { center, sweep } => (center, sweep.clamp(-TAU, TAU)),
-            };
-            ffi::Segment { start: point(s.start), center: point(center), sweep }
-        })
-        .collect()
+    let segment = |s: &Segment| {
+        let (center, sweep) = match s.curve {
+            Curve::Line => (s.start, 0.),
+            Curve::Arc { center, sweep } => (center, sweep.clamp(-TAU, TAU)),
+        };
+        ffi::Segment { start: point(s.start), center: point(center), sweep }
+    };
+    let contour = |c: &[Segment]| ffi::Contour { count: c.len(), counter_clockwise: signed_area(c) > 0. };
+    ffi::Outline {
+        segments: profile.contours().flatten().map(segment).collect(),
+        contours: profile.contours().map(contour).collect(),
+    }
 }
 
 impl Shape {

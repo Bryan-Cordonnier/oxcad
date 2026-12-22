@@ -28,7 +28,7 @@ static void trycatch(Try &&func, Fail &&fail) noexcept try {
 namespace oxcad {
 
 struct Point;
-struct Segment;
+struct Outline;
 struct Tool;
 struct EdgeFaces;
 struct FacePlane;
@@ -44,8 +44,8 @@ struct Shape {
   TopTools_IndexedDataMapOfShapeListOfShape edges; // edge -> adjacent faces
 };
 
-Output extrude(rust::Slice<const Segment> segments, const Point &normal, const Point &sweep);
-Output revolve(rust::Slice<const Segment> segments, const Point &normal, const Point &origin, const Point &axis,
+Output extrude(const Outline &outline, const Point &normal, const Point &sweep);
+Output revolve(const Outline &outline, const Point &normal, const Point &origin, const Point &axis,
                double angle);
 Output fillet(const Shape &in, rust::Slice<const size_t> edges, double radius);
 Output chamfer(const Shape &in, rust::Slice<const size_t> edges, double distance);

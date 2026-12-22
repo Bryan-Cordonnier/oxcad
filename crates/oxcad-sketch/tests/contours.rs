@@ -2,15 +2,11 @@ mod common;
 
 use common::*;
 use oxcad_model::*;
-use oxcad_sketch::{Region, regions};
+use oxcad_sketch::regions;
 use std::f64::consts::PI;
 
-fn area(contour: &[Segment]) -> f64 {
-    Profile { frame: Plane::XY.into(), segments: contour.to_vec() }.signed_area()
-}
-
-fn names(region: &Region) -> Vec<&str> {
-    region.outer.iter().map(|s| s.name.as_str()).collect()
+fn names(region: &Profile) -> Vec<&str> {
+    region.segments.iter().map(|s| s.name.as_str()).collect()
 }
 
 fn square(d: &mut Draw, [x, y]: Point2, size: f64) -> Vec<usize> {
@@ -36,9 +32,9 @@ fn curves_in_any_order_and_direction() {
     let found = regions(&d.0).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(names(&found[0]), ["c0", "c3", "c1", "c2"]);
-    assert!((area(&found[0].outer) - (400. + PI * 25.)).abs() < 1e-9);
-    for (i, s) in found[0].outer.iter().enumerate() {
-        let next = found[0].outer[(i + 1) % 4].start;
+    assert!((signed_area(&found[0].segments) - (400. + PI * 25.)).abs() < 1e-9);
+    for (i, s) in found[0].segments.iter().enumerate() {
+        let next = found[0].segments[(i + 1) % 4].start;
         assert!((s.end[0] - next[0]).hypot(s.end[1] - next[1]) < 1e-9);
     }
 }
@@ -58,7 +54,7 @@ fn holes_and_islands() {
     d.0.curves[axis].construction = true;
     let found = regions(&d.0).unwrap();
     let areas: Vec<(f64, Vec<f64>)> =
-        found.iter().map(|r| (area(&r.outer).round(), r.holes.iter().map(|h| area(h).round()).collect())).collect();
+        found.iter().map(|r| (signed_area(&r.segments).round(), r.holes.iter().map(|h| signed_area(h).round()).collect())).collect();
     assert_eq!(areas, [(10_000., vec![3_600., 79.]), (900., vec![]), (100., vec![])]);
 }
 
@@ -165,7 +161,7 @@ fn tangent_corners_are_not_crossings() {
         d.line(p[3], p[4]);
         d.line(p[4], p[0]);
         let found = regions(&d.0).unwrap();
-        assert!((area(&found[0].outer) - ((r + 1.) * (r + 1.) - r * r * (1. - PI / 4.))).abs() < 1e-6 * r.max(1.));
+        assert!((signed_area(&found[0].segments) - ((r + 1.) * (r + 1.) - r * r * (1. - PI / 4.))).abs() < 1e-6 * r.max(1.));
     }
 }
 

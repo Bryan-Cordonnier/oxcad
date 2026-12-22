@@ -18,10 +18,15 @@ fn replace(text: &str, changes: &[(&str, &str)]) -> String {
     })
 }
 
-fn build_with(text: &str, contours: impl Fn(&str, &Values) -> Vec<Profile>) -> Result<Build, String> {
+/// `made` gives the sketches that the language cannot write; an empty list leaves the one of the text.
+fn build_with(text: &str, made: impl Fn(&str, &Values) -> Vec<Profile>) -> Result<Build, String> {
     let read = |file: &str| if file == "box.part" { Ok(box_text(BOX)) } else { Err("no such file".to_string()) };
     let part = oxcad_lang::load_with(text, &read).unwrap_or_else(|e| panic!("{e:#?}"));
-    rebuild(&part, |feature, _, values| Ok(contours(&feature.name, values))).map_err(|e| e.render("x.part", text))
+    let surfaces = |feature: &Feature, sketch: &Sketch, values: &Values| match made(&feature.name, values) {
+        made if made.is_empty() => sketch::profiles(sketch, &feature.span, values),
+        made => Ok(made),
+    };
+    rebuild(&part, surfaces).map_err(|e| e.render("x.part", text))
 }
 
 fn value(values: &Values, name: &str) -> f64 {
@@ -48,7 +53,7 @@ fn rounded_rect(frame: Frame, name: &str, [x, y]: Point2, [l, w]: Point2, r: f64
         line("left", at(-a, b - r), at(-a, r - b)),
         corner(4, at(-a, r - b), at(r - a, r - b)),
     ];
-    Profile { frame, segments }
+    Profile { frame, segments, holes: vec![] }
 }
 
 fn rounded_area([l, w]: Point2, r: f64) -> f64 {
@@ -56,7 +61,7 @@ fn rounded_area([l, w]: Point2, r: f64) -> f64 {
 }
 
 fn circle(frame: Frame, name: &str, [x, y]: Point2, diameter: f64) -> Profile {
-    Profile { frame, segments: vec![Segment::arc(name, [x + diameter / 2., y], [x, y], TAU)] }
+    Profile { frame, segments: vec![Segment::arc(name, [x + diameter / 2., y], [x, y], TAU)], holes: vec![] }
 }
 
 /// `lower` is how deep the axle goes into the plate.
@@ -65,15 +70,12 @@ fn spool(text: &str, lower: f64) -> Result<Build, String> {
         text,
         &[
             ("rect r { center: (0, 0), size: (90, 60), corner_radius: 8 }", DUMMY),
-            ("circle c { center: (0, axle_d / 2 + plate_t), diameter: axle_d }", DUMMY),
+            ("axle_d / 2 + plate_t)", &format!("axle_d / 2 + plate_t - {lower})")),
         ],
     );
-    build_with(&text, |sketch, values| match sketch {
+    build_with(&text, |sketch, _| match sketch {
         "foot" => vec![rounded_rect(Plane::XY.into(), "r", [0., 0.], [90., 60.], 8.)],
-        _ => {
-            let d = value(values, "axle_d");
-            vec![circle(Plane::XZ.into(), "c", [0., d / 2. + value(values, "plate_t") - lower], d)]
-        }
+        _ => vec![],
     })
 }
 
@@ -110,25 +112,6 @@ fn example_3_refuses_a_line_contact_then_builds() {
     // Two sides of 60 mm, and a little more around both ends of the plate.
     let added = (b.report.volume - spool_volume(1.)) / (2. * area * 60.);
     assert!(added > 1. && added < 1.1, "{added}");
-}
-
-#[test]
-fn contours_of_a_sketch_must_be_apart() {
-    let text = "part \"x\" {\n sketch s { \n plane: XY \n PATH \n }\n extrude e { profile: s, distance: 10 }\n}";
-    let text = text.replace("PATH", DUMMY);
-    let discs = |x: f64, d: f64| {
-        build_with(&text, |_, _| {
-            vec![circle(Plane::XY.into(), "a", [0., 0.], 10.), circle(Plane::XY.into(), "b", [x, 0.], d)]
-        })
-    };
-    let b = discs(20., 4.).unwrap();
-    close(b.report.volume, (25. + 4.) * PI * 10., 1e-9);
-    assert_eq!((b.report.bodies.len(), b.report.pieces), (1, 2));
-    assert!(b.report.to_string().contains("warning: not a single piece yet: 1 bodies (e), 2 separate solids"));
-    for (x, d) in [(0., 4.), (5., 4.), (7., 4.)] {
-        let error = discs(x, d).err().unwrap();
-        assert!(error.contains("E0507"), "{error}");
-    }
 }
 
 /// From one mark to the end of the block it opens, which has no block inside.

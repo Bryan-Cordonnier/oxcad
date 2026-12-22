@@ -8,15 +8,8 @@ const JOINED: f64 = 1e-7;
 /// Shorter than this, a curve is a mistake (mm).
 const MIN_LENGTH: f64 = 1e-6;
 
-/// A piece of the plane: inside `outer`, outside each of `holes`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Region {
-    pub outer: Vec<Segment>,
-    pub holes: Vec<Vec<Segment>>,
-}
-
 /// The surfaces drawn by a solved sketch. The first curve of a contour gives its direction.
-pub fn regions(sketch: &Sketch<f64>) -> Result<Vec<Region>, Diagnostic> {
+pub fn regions(sketch: &Sketch<f64>) -> Result<Vec<Profile>, Diagnostic> {
     let curves: Vec<&SketchCurve<f64>> = sketch.curves.iter().filter(|c| !c.construction).collect();
     let segments = curves.iter().map(|c| segment(sketch, c)).collect::<Result<Vec<_>, _>>()?;
     let contours = contours(&curves, &segments)?;
@@ -38,7 +31,7 @@ pub fn regions(sketch: &Sketch<f64>) -> Result<Vec<Region>, Diagnostic> {
     for (i, contour) in contours.iter().enumerate().filter(|(i, _)| inside[*i].len().is_multiple_of(2)) {
         let hole = |j: &usize| inside[*j].len() == inside[i].len() + 1 && inside[*j].contains(&i);
         let holes = (0..contours.len()).filter(hole).map(|j| contours[j].clone()).collect();
-        regions.push(Region { outer: contour.clone(), holes });
+        regions.push(Profile { frame: sketch.plane.into(), segments: contour.clone(), holes });
     }
     Ok(regions)
 }
@@ -154,7 +147,7 @@ fn contours(curves: &[&SketchCurve<f64>], segments: &[Segment]) -> Result<Vec<Ve
             }
         }
         if !contour.is_empty() {
-            let area = Profile { frame: Plane::XY.into(), segments: contour.clone() }.signed_area();
+            let area = signed_area(&contour);
             if area.abs() < MIN_LENGTH {
                 return Err(Diagnostic::new("E0303", "the path encloses no surface", curve.span.clone()));
             }
