@@ -2,9 +2,9 @@
 
 mod common;
 
-use common::Window;
+use common::{Window, is_internal};
 use egui::{Key, Modifiers, PointerButton, Pos2, vec2};
-use oxcad_model::{FeatureKind, Part};
+use oxcad_model::Part;
 use oxcad_ui::scene::Selection;
 use oxcad_ui::session::Target;
 use oxcad_ui::words::Lang;
@@ -209,6 +209,8 @@ fn missing_dimensions() {
 #[test]
 fn a_file_changed_elsewhere_asks() {
     let mut w = Window::new("elsewhere", BRACKET);
+    // Changed just before the edit: the window has not looked at the file again yet.
+    w.harness.state_mut().disk_checked = f64::MAX;
     let theirs = BRACKET.replace("w = 30", "w = 31");
     fs::write(&w.part, &theirs).unwrap();
     w.double_click("Chanfrein 1");
@@ -218,28 +220,6 @@ fn a_file_changed_elsewhere_asks() {
     w.capture("20-changed-elsewhere");
     w.click("Enregistrer ma version");
     assert_eq!(w.text(), BRACKET.replace("distance: 0.6", "distance: 0.4"));
-}
-
-/// Decision of 21/12: no code, reference or internal name on the screen. `part` is `None` when it cannot be read.
-fn is_internal(word: &str, part: Option<&Part>) -> bool {
-    let mut names: Vec<String> = Vec::new();
-    if let Some(p) = part {
-        names.extend(p.params.iter().map(|x| x.name.clone()));
-        for f in &p.features {
-            names.push(f.name.clone());
-            if let FeatureKind::Sketch(s) = &f.kind {
-                let inside = s.points.iter().map(|x| &x.name).chain(s.curves.iter().map(|x| &x.name));
-                let inside = inside.chain(s.constraints.iter().map(|x| &x.name)).chain(s.rects.iter().map(|x| &x.name));
-                // One letter is also a French word: "a", "c".
-                names.extend(inside.filter(|n| n.len() > 1).cloned());
-            }
-        }
-    }
-    // Plain words of the window ("First wall") or of the comments of the examples, which are also names there.
-    names.retain(|n| !["wall", "axle", "plate"].contains(&n.as_str()));
-    // Comments are the words of the user, `Profile` or `Width` in them is no leak: compare exact words.
-    let leak = word.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| names.iter().any(|n| n == w));
-    leak || ["_", "`", "E0", "side(", "edge_between", ".part", "{", ";", "["].iter().any(|c| word.contains(c))
 }
 
 /// Opens the settings of everything, in both languages.

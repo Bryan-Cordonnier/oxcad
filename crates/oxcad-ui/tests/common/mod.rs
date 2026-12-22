@@ -4,6 +4,7 @@
 use egui::{Key, Modifiers, PointerButton, Pos2, Role};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, Node};
+use oxcad_model::{FeatureKind, Part};
 use oxcad_ui::app::App;
 use oxcad_ui::scene::Selection;
 use std::fs;
@@ -142,4 +143,26 @@ impl Drop for Window {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.part);
     }
+}
+
+/// Decision of 21/12: no code, reference or internal name on the screen. `part` is `None` when it cannot be read.
+pub fn is_internal(word: &str, part: Option<&Part>) -> bool {
+    let mut names: Vec<String> = Vec::new();
+    if let Some(p) = part {
+        names.extend(p.params.iter().map(|x| x.name.clone()));
+        for f in &p.features {
+            names.push(f.name.clone());
+            if let FeatureKind::Sketch(s) = &f.kind {
+                let inside = s.points.iter().map(|x| &x.name).chain(s.curves.iter().map(|x| &x.name));
+                let inside = inside.chain(s.constraints.iter().map(|x| &x.name)).chain(s.rects.iter().map(|x| &x.name));
+                // One letter is also a French word: "a", "c".
+                names.extend(inside.filter(|n| n.len() > 1).cloned());
+            }
+        }
+    }
+    // Plain words of the window ("First wall") or of the comments of the examples, which are also names there.
+    names.retain(|n| !["wall", "axle", "plate"].contains(&n.as_str()));
+    // Comments are the words of the user, `Profile` or `Width` in them is no leak: compare exact words.
+    let leak = word.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| names.iter().any(|n| n == w));
+    leak || ["_", "`", "E0", "side(", "edge_between", ".part", "{", ";", "["].iter().any(|c| word.contains(c))
 }
