@@ -209,7 +209,7 @@ fn holes() {
     assert_eq!(creating.holes.len(), 2, "{:?}", creating.holes);
     // Each hole is where it was clicked, on the top of the block.
     let [first, second] = [0, 1].map(|i| {
-        let [x, y] = creating.holes[i].each_ref().map(|v| v.parse::<f32>().unwrap());
+        let [x, y] = creating.holes[i].each_ref().map(|v| v.replace(',', ".").parse::<f32>().unwrap());
         let [x, y, _] = app(&w).camera.project([x, y, 10.]);
         vec2(x, y)
     });

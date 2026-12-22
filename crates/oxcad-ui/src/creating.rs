@@ -292,7 +292,7 @@ pub fn new_sketch(app: &mut App, plane: &str) {
 /// A click on the part while a function is set up; `at` is in points from the middle of the view, as for
 /// [`crate::camera::Camera`].
 pub fn clicked(app: &mut App, scene: &Scene, hit: Hit, at: [f32; 2]) {
-    let camera = app.camera;
+    let (camera, lang) = (app.camera, app.lang);
     let Some(creating) = &mut app.creating else { return };
     if !creating.picking {
         return;
@@ -321,7 +321,7 @@ pub fn clicked(app: &mut App, scene: &Scene, hit: Hit, at: [f32; 2]) {
             }
             creating.face = Some(face);
             if let Some(position) = on_face(&camera, at, &frame) {
-                creating.holes.push(position.map(|v| v.to_string()));
+                creating.holes.push(position.map(|v| lang.number(v)));
             }
         }
     }
