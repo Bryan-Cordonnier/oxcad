@@ -253,7 +253,7 @@ fn revolution_volumes_and_history() {
             let op = revolve(&ring(side), [0., 0.], [0., axis], TAU * part).unwrap();
             close(op.shape.volume().unwrap(), full * part);
             assert_eq!(op.history.len(), if part == 1. { 4 } else { 6 });
-            assert!(!op.history.contains(&FaceOrigin::Unknown));
+            assert!(!op.history.contains(&FaceOrigin::Unknown), "{side} {axis} {part}: {:?}", op.history);
             let mesh = op.shape.tessellate(0.05, 0.2).unwrap();
             assert!(mesh.is_watertight());
             assert!((mesh.volume() / (full * part) - 1.).abs() < 0.01, "{}", mesh.volume());

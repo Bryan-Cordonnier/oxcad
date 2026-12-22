@@ -1,6 +1,7 @@
 #include "oxcad-occt/cpp/facade.h"
 #include "oxcad-occt/src/lib.rs.h"
 
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_BooleanOperation.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -174,8 +175,22 @@ template <typename Sweep> Output swept(Sweep &op, const std::vector<TopoDS_Edge>
   Result out(shape);
   out.mark(op.FirstShape(), OriginKind::Start, 0);
   out.mark(op.LastShape(), OriginKind::End, 0);
-  for (size_t i = 0; i < edges.size(); i++)
-    out.mark(op.Generated(edges[i]), OriginKind::Segment, i);
+  for (size_t i = 0; i < edges.size(); i++) {
+    const TopTools_ListOfShape &made = op.Generated(edges[i]);
+    out.mark(made, OriginKind::Segment, i);
+    if (!made.IsEmpty())
+      continue;
+    // A revolution does not say which flat face comes from an edge square to the axis: it is the one under the
+    // middle of the edge. There is none for an edge on the axis.
+    BRepAdaptor_Curve curve(edges[i]);
+    TopoDS_Vertex middle =
+        BRepBuilderAPI_MakeVertex(curve.Value((curve.FirstParameter() + curve.LastParameter()) / 2));
+    for (int f = 1; f <= out.shape->faces.Extent(); f++) {
+      BRepExtrema_DistShapeShape distance(middle, out.shape->faces(f));
+      if (distance.IsDone() && distance.Value() < 1e-6)
+        out.mark(out.shape->faces(f), OriginKind::Segment, i);
+    }
+  }
   return out.take();
 }
 
