@@ -70,14 +70,26 @@ pub enum Plane {
     YZ,
 }
 
+/// Where a sketch is drawn.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SketchPlane {
+    Named(Plane),
+    /// On a flat face, seen from outside: see docs/CONTRACTS.md for its axes.
+    Face(FaceQuery),
+    /// Parallel to another one, this far along its normal (negative: the other way).
+    Offset(Box<SketchPlane>, Expr),
+}
+
 /// Points, the curves between them, and the constraints that place them. Points, curves and constraints are designated
 /// by their index here and by their name in the text and in face names; a name is unique in its sketch.
 /// `V` is an [`Expr`] as written, a `f64` once evaluated.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sketch<V = Expr> {
-    pub plane: Plane,
+    pub plane: SketchPlane,
     pub points: Vec<SketchPoint<V>>,
     pub curves: Vec<SketchCurve<V>>,
+    /// Always empty once evaluated: they have become points and curves, after the others.
+    pub rects: Vec<SketchRect<V>>,
     pub constraints: Vec<Constraint<V>>,
 }
 
@@ -120,6 +132,18 @@ pub enum SketchCurveKind<V = Expr> {
         radius: V,
         fixed: bool,
     },
+}
+
+/// A rectangle, its corners rounded or not. Not yet curves: how many it has depends on the value of its radius.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SketchRect<V = Expr> {
+    /// Its curves are `r.bottom`, `r.right`, `r.top`, `r.left`, then `r.corner1` to `r.corner4` from the bottom right,
+    /// counter-clockwise. Those without length do not exist.
+    pub name: String,
+    pub center: [V; 2],
+    pub size: [V; 2],
+    pub corner_radius: Option<V>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]

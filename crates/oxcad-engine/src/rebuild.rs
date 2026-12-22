@@ -1,8 +1,9 @@
 use crate::names::{Merges, after, edge_query, find_edges, find_face};
-use crate::report::{FeatureReport, Report, SketchReport};
+use crate::report::{FeatureReport, Report};
 use crate::sketch;
 use oxcad_model::*;
 use oxcad_occt::{Contact, OpResult, Shape, extrude, revolve};
+use oxcad_sketch::centroid;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -65,14 +66,6 @@ struct Bodies<'a> {
 
 /// Rebuilds the part from the first feature to the last. Stops at the first error.
 pub fn build(part: &Part) -> Result<Build, Diagnostic> {
-    rebuild(part, |feature, sketch, values| sketch::profiles(sketch, &feature.span, values))
-}
-
-/// `surfaces` turns a sketch into profiles, all in the same frame.
-fn rebuild(
-    part: &Part,
-    surfaces: impl Fn(&Feature, &Sketch, &Values) -> Result<(Vec<Profile>, SketchReport), Diagnostic>,
-) -> Result<Build, Diagnostic> {
     let values = Values::new(&part.params)?;
     let mut sketches: HashMap<&str, Vec<Profile>> = HashMap::new();
     let mut bodies = Bodies::default();
@@ -86,7 +79,8 @@ fn rebuild(
         let mut defined = None;
         let detail = match &feature.kind {
             FeatureKind::Sketch(sketch) => {
-                let (profiles, report) = surfaces(feature, sketch, &values)?;
+                let (profiles, report) =
+                    sketch::profiles(sketch, bodies.frame(&sketch.plane, &values)?, &feature.span, &values)?;
                 let segments: usize = profiles.iter().flat_map(Profile::contours).map(<[_]>::len).sum();
                 let detail = match profiles.iter().flat_map(Profile::contours).count() {
                     1 => format!("closed, {segments} segments"),
@@ -263,6 +257,20 @@ fn ends(distance: f64, direction: Direction) -> (f64, f64) {
         Direction::Symmetric => (-distance / 2., distance / 2.),
     }
 }
+/// Frame of a flat face seen from outside. The origin is the point of its plane nearest to the origin of the part: like
+/// the axes, it does not depend on the outline of the face, which other features change.
+fn face_frame(on_face: Point3, normal: Point3) -> Frame {
+    let origin = normal.map(|c| c * dot(on_face, normal));
+    let [x, y, z] = normal;
+    let level = x.hypot(y);
+    let (x, y) = if level < 1e-9 {
+        ([1., 0., 0.], [0., z.signum(), 0.])
+    } else {
+        ([-y / level, x / level, 0.], [-x * z / level, -y * z / level, level])
+    };
+    Frame { origin, x, y, normal }
+}
+
 
 /// For the report: a sum of decimal lengths may end with 0.0000000001.
 fn rounded(length: f64) -> f64 {
@@ -604,19 +612,31 @@ impl Bodies<'_> {
                 _ => {}
             }
         }
-        // Any other flat face: the point nearest to the origin of the part, u level, v upwards (X and Y when the face
-        // itself is level). On a face square to an axis, these are the axes of the sketch plane parallel to it.
-        let origin = normal.map(|c| c * dot(on_face, normal));
-        let [x, y, z] = normal;
-        let level = x.hypot(y);
-        if level < 1e-9 {
-            return (origin, [1., 0., 0.], [0., 1., 0.]);
+        // Any other flat face: u level and v upwards, X and Y when the face itself is level. On a face square to an
+        // axis, these are the axes of the sketch plane parallel to it, even seen from behind.
+        let Frame { origin, x: mut u, y: v, .. } = face_frame(on_face, normal);
+        if v[2].abs() < 1e-9 {
+            return (origin, u, [0., 1., 0.]);
         }
-        let mut u = [-y / level, x / level, 0.];
         if u[0] + u[1] < -1e-9 || ((u[0] + u[1]).abs() <= 1e-9 && u[0] < 0.) {
             u = u.map(|c| -c);
         }
-        (origin, u, [-x * z / level, -y * z / level, level])
+        (origin, u, v)
+    }
+
+    /// Frame of a sketch.
+    fn frame(&self, plane: &SketchPlane, values: &Values) -> Result<Frame, Diagnostic> {
+        Ok(match plane {
+            SketchPlane::Named(plane) => (*plane).into(),
+            SketchPlane::Face(face) => {
+                let (_, [on_face, normal]) = self.plane(face)?;
+                face_frame(on_face, normal)
+            }
+            SketchPlane::Offset(from, distance) => {
+                let frame = self.frame(from, values)?;
+                Frame { origin: frame.point(0., 0., values.eval(distance)?), ..frame }
+            }
+        })
     }
 
     /// Removes a solid from every body.
@@ -771,41 +791,3 @@ impl Solid {
         Ok(true)
     }
 }
-
-/// Centre of the surface of a profile.
-fn centroid(profile: &Profile) -> Point2 {
-    let (mut area, mut moment) = (0., [0.; 2]);
-    for (i, contour) in profile.contours().enumerate() {
-        // Contours turn either way: count the outer one as positive and the holes as negative.
-        let sign = signed_area(contour).signum() * if i == 0 { 1. } else { -1. };
-        area += sign * signed_area(contour);
-        let own = first_moment(contour);
-        moment = [moment[0] + sign * own[0], moment[1] + sign * own[1]];
-    }
-    moment.map(|m| m / area)
-}
-
-/// Integral of the position over the surface inside a contour, signed like [`signed_area`].
-fn first_moment(contour: &[Segment]) -> Point2 {
-    let mut moment = [0.; 2];
-    for s in contour {
-        // Triangle from the origin to the chord, plus what is between the chord and the arc.
-        let chord = (s.start[0] * s.end[1] - s.end[0] * s.start[1]) / 2.;
-        for i in 0..2 {
-            moment[i] += chord * (s.start[i] + s.end[i]) / 3.;
-        }
-        if let Curve::Arc { center, sweep } = s.curve {
-            let [x, y] = [s.start[0] - center[0], s.start[1] - center[1]];
-            let bulge = (x * x + y * y) * (sweep - sweep.sin()) / 2.;
-            let (sin, cos) = (sweep / 2.).sin_cos();
-            // Towards the middle of the arc.
-            let out = 2. / 3. * (x * x + y * y) * sin.powi(3);
-            moment[0] += bulge * center[0] + out * (x * cos - y * sin);
-            moment[1] += bulge * center[1] + out * (x * sin + y * cos);
-        }
-    }
-    moment
-}
-
-#[cfg(test)]
-mod tests;

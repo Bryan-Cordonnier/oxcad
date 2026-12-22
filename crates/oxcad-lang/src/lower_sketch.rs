@@ -42,15 +42,21 @@ fn usage(constraint: &str) -> Option<&'static str> {
 impl Lower {
     pub(crate) fn sketch(&mut self, block: &SyntaxNode, fields: &mut Fields) -> Option<Sketch> {
         let plane = self.required(fields, "plane").and_then(|v| match v.text().to_string().as_str() {
-            "XY" => Some(Plane::XY),
-            "XZ" => Some(Plane::XZ),
-            "YZ" => Some(Plane::YZ),
+            "XY" => Some(SketchPlane::Named(Plane::XY)),
+            "XZ" => Some(SketchPlane::Named(Plane::XZ)),
+            "YZ" => Some(SketchPlane::Named(Plane::YZ)),
             _ => {
                 self.error("E0103", "only the planes XY, XZ and YZ are supported yet", node_span(&v));
                 None
             }
         });
-        let mut sketch = Sketch { plane: Plane::XY, points: Vec::new(), curves: Vec::new(), constraints: Vec::new() };
+        let mut sketch = Sketch {
+            plane: SketchPlane::Named(Plane::XY),
+            points: Vec::new(),
+            curves: Vec::new(),
+            rects: Vec::new(),
+            constraints: Vec::new(),
+        };
         let entries: Vec<_> = block.children().filter(|e| e.kind() != Field).collect();
         if entries.is_empty() {
             self.error("E0104", "`sketch` needs a `path`, a `circle`, or points and curves", fields.owner_span.clone());

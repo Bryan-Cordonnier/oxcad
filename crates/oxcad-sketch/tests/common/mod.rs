@@ -7,7 +7,8 @@ pub struct Draw(pub Sketch<f64>);
 
 impl Draw {
     pub fn new() -> Self {
-        Draw(Sketch { plane: Plane::XY, points: vec![], curves: vec![], constraints: vec![] })
+        let plane = SketchPlane::Named(Plane::XY);
+        Draw(Sketch { plane, points: vec![], curves: vec![], rects: vec![], constraints: vec![] })
     }
 
     fn point(&mut self, at: Point2, fixed: bool) -> usize {
