@@ -12,8 +12,15 @@ pub struct Parse {
 
 /// Never fails: whatever the errors, `root` prints back to `text`.
 pub fn parse(text: &str) -> Parse {
-    let mut p =
-        Parser { tokens: lex(text), pos: 0, offset: 0, depth: 0, builder: GreenNodeBuilder::new(), errors: Vec::new() };
+    let mut p = Parser {
+        tokens: lex(text),
+        pos: 0,
+        offset: 0,
+        depth: 0,
+        height: 0,
+        builder: GreenNodeBuilder::new(),
+        errors: Vec::new(),
+    };
     p.builder.start_node(Root.into());
     p.entries();
     while p.peek().is_some() {
@@ -28,14 +35,17 @@ pub fn parse(text: &str) -> Parse {
 
 /// Deeper nesting is an error rather than a stack overflow.
 const MAX_DEPTH: usize = 64;
-/// A long calculation is a deep tree too: `1 + 1 + 1` is `(1 + 1) + 1`.
-const MAX_OPERATORS: usize = 256;
+/// A long calculation is a deep tree too: `1 + 1 + 1` is `(1 + 1) + 1`, and `a.b.c` is `(a.b).c`. Counted with what the
+/// parentheses contain.
+const MAX_HEIGHT: usize = 256;
 
 struct Parser<'t> {
     tokens: Vec<(SyntaxKind, &'t str)>,
     pos: usize,
     offset: usize,
     depth: usize,
+    /// Levels of the tree of the last value read.
+    height: usize,
     builder: GreenNodeBuilder<'static>,
     errors: Vec<Diagnostic>,
 }
@@ -174,6 +184,11 @@ impl Parser<'_> {
                     self.expect(RBrace, "`}`");
                     return self.wrap(start, Block);
                 }
+                Some(Equals) => {
+                    self.push();
+                    self.value();
+                    return self.wrap(start, Assign);
+                }
                 _ => return self.wrap(start, Statement),
             }
         }
@@ -204,20 +219,28 @@ impl Parser<'_> {
     fn binary(&mut self, operators: &[SyntaxKind], operand: fn(&mut Self)) {
         let start = self.checkpoint();
         operand(self);
-        let mut count = 0;
         while self.peek().is_some_and(|k| operators.contains(&k)) {
-            count += 1;
-            if count > MAX_OPERATORS {
-                self.error("calculation too long");
-                while self.peek().is_some() {
-                    self.push();
-                }
+            let left = self.height;
+            if self.too_high(left) {
                 return;
             }
             self.push();
             operand(self);
+            self.height = left.max(self.height) + 1;
             self.wrap(start, Binary);
         }
+    }
+
+    /// Skips the rest of the file when a value of this height cannot grow any more.
+    fn too_high(&mut self, height: usize) -> bool {
+        if height < MAX_HEIGHT {
+            return false;
+        }
+        self.error("calculation too long");
+        while self.peek().is_some() {
+            self.push();
+        }
+        true
     }
 
     fn unary(&mut self) {
@@ -225,6 +248,7 @@ impl Parser<'_> {
             let start = self.checkpoint();
             self.push();
             self.nested(Self::unary);
+            self.height += 1;
             self.wrap(start, Unary);
         } else {
             self.postfix();
@@ -235,7 +259,9 @@ impl Parser<'_> {
         let start = self.checkpoint();
         self.primary();
         loop {
+            let left = self.height;
             match self.peek_same_line() {
+                Some(Dot | LParen | LBracket) if self.too_high(left) => return,
                 Some(Dot) => {
                     self.push();
                     self.expect(Ident, "a name after `.`");
@@ -246,13 +272,20 @@ impl Parser<'_> {
                     self.items(RParen, "`)`");
                     self.wrap(start, Call);
                 }
+                Some(LBracket) => {
+                    self.push();
+                    self.items(RBracket, "`]`");
+                    self.wrap(start, Index);
+                }
                 _ => return,
             }
+            self.height = left.max(self.height) + 1;
         }
     }
 
     fn primary(&mut self) {
         let start = self.checkpoint();
+        self.height = 0;
         match self.peek() {
             Some(Number) => {
                 self.push();
@@ -279,11 +312,13 @@ impl Parser<'_> {
             Some(LParen) => {
                 self.push();
                 self.items(RParen, "`)`");
+                self.height += 1;
                 self.wrap(start, Tuple);
             }
             Some(LBracket) => {
                 self.push();
                 self.items(RBracket, "`]`");
+                self.height += 1;
                 self.wrap(start, List);
             }
             _ => {
@@ -296,6 +331,7 @@ impl Parser<'_> {
 
     /// Values separated by commas, up to the closing token. `near: value` is a named argument.
     fn items(&mut self, close: SyntaxKind, close_text: &str) {
+        let mut highest = 0;
         while self.peek().is_some_and(|k| k != close) {
             let start = self.checkpoint();
             let errors = self.errors.len();
@@ -305,6 +341,7 @@ impl Parser<'_> {
                 self.value();
                 self.wrap(start, Field);
             }
+            highest = highest.max(self.height);
             if self.errors.len() > errors {
                 return;
             }
@@ -313,6 +350,7 @@ impl Parser<'_> {
             }
             self.push();
         }
+        self.height = highest;
         self.expect(close, close_text);
     }
 }

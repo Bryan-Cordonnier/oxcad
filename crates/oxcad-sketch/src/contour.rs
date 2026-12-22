@@ -4,12 +4,12 @@ use oxcad_model::*;
 use std::f64::consts::TAU;
 
 /// Ends closer than this are the same point: the gap that the kernel accepts (mm).
-const JOINED: f64 = 1e-7;
+pub(crate) const JOINED: f64 = 1e-7;
 /// Shorter than this, a curve is a mistake (mm).
 const MIN_LENGTH: f64 = 1e-6;
 
-/// The surfaces drawn by a solved sketch. The first curve of a contour gives its direction.
-pub fn regions(sketch: &Sketch<f64>) -> Result<Vec<Profile>, Diagnostic> {
+/// The surfaces drawn by a solved sketch, in the frame of its plane. The first curve of a contour gives its direction.
+pub fn regions(sketch: &Sketch<f64>, frame: Frame) -> Result<Vec<Profile>, Diagnostic> {
     let curves: Vec<&SketchCurve<f64>> = sketch.curves.iter().filter(|c| !c.construction).collect();
     let segments = curves.iter().map(|c| segment(sketch, c)).collect::<Result<Vec<_>, _>>()?;
     let contours = contours(&curves, &segments)?;
@@ -31,7 +31,7 @@ pub fn regions(sketch: &Sketch<f64>) -> Result<Vec<Profile>, Diagnostic> {
     for (i, contour) in contours.iter().enumerate().filter(|(i, _)| inside[*i].len().is_multiple_of(2)) {
         let hole = |j: &usize| inside[*j].len() == inside[i].len() + 1 && inside[*j].contains(&i);
         let holes = (0..contours.len()).filter(hole).map(|j| contours[j].clone()).collect();
-        regions.push(Profile { frame: sketch.plane.into(), segments: contour.clone(), holes });
+        regions.push(Profile { frame, segments: contour.clone(), holes });
     }
     Ok(regions)
 }
@@ -253,4 +253,39 @@ fn contains(contour: &[Segment], p: Point2) -> bool {
         }
     });
     turns.sum::<f64>().abs() > TAU / 2.
+}
+
+/// Centre of the surface of a profile.
+pub fn centroid(profile: &Profile) -> Point2 {
+    let (mut area, mut moment) = (0., [0.; 2]);
+    for (i, contour) in profile.contours().enumerate() {
+        // Contours turn either way: count the outer one as positive and the holes as negative.
+        let sign = signed_area(contour).signum() * if i == 0 { 1. } else { -1. };
+        area += sign * signed_area(contour);
+        let own = first_moment(contour);
+        moment = [moment[0] + sign * own[0], moment[1] + sign * own[1]];
+    }
+    moment.map(|m| m / area)
+}
+
+/// Integral of the position over the surface inside a contour, signed like [`signed_area`].
+fn first_moment(contour: &[Segment]) -> Point2 {
+    let mut moment = [0.; 2];
+    for s in contour {
+        // Triangle from the origin to the chord, plus what is between the chord and the arc.
+        let chord = (s.start[0] * s.end[1] - s.end[0] * s.start[1]) / 2.;
+        for i in 0..2 {
+            moment[i] += chord * (s.start[i] + s.end[i]) / 3.;
+        }
+        if let Curve::Arc { center, sweep } = s.curve {
+            let [x, y] = [s.start[0] - center[0], s.start[1] - center[1]];
+            let bulge = (x * x + y * y) * (sweep - sweep.sin()) / 2.;
+            let (sin, cos) = (sweep / 2.).sin_cos();
+            // Towards the middle of the arc.
+            let out = 2. / 3. * (x * x + y * y) * sin.powi(3);
+            moment[0] += bulge * center[0] + out * (x * cos - y * sin);
+            moment[1] += bulge * center[1] + out * (x * sin + y * cos);
+        }
+    }
+    moment
 }

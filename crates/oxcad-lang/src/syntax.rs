@@ -25,7 +25,7 @@ syntax_kinds! {
     Statement,
     /// `name: value`
     Field,
-    /// `name = value`
+    /// `name = value`, or `word name = value`
     Assign,
     /// `name`
     Name,
@@ -38,6 +38,8 @@ syntax_kinds! {
     Member,
     /// `f(a, b)`
     Call,
+    /// `a[0]`
+    Index,
     /// `(a, b)`, or a parenthesised value
     Tuple,
     /// `[a, b]`
@@ -81,6 +83,12 @@ pub(crate) fn tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
     node.children_with_tokens().filter_map(|e| e.into_token()).filter(|t| !t.kind().is_trivia())
 }
 
+/// Text of a node without its spaces and comments: `r . bottom` is the name `r.bottom`.
+pub(crate) fn compact(node: &SyntaxNode) -> String {
+    let tokens = node.descendants_with_tokens().filter_map(|e| e.into_token()).filter(|t| !t.kind().is_trivia());
+    tokens.map(|t| t.text().to_string()).collect()
+}
+
 /// The tokens put end to end are the text.
 pub(crate) fn lex(text: &str) -> Vec<(SyntaxKind, &str)> {
     let mut tokens = Vec::new();
@@ -90,6 +98,8 @@ pub(crate) fn lex(text: &str) -> Vec<(SyntaxKind, &str)> {
         let line = || rest.find('\n').unwrap_or(rest.len());
         let (kind, len) = match first {
             c if c.is_whitespace() => (Whitespace, run(char::is_whitespace)),
+            // The invisible mark that some Windows editors put first.
+            '\u{feff}' if rest.len() == text.len() => (Whitespace, first.len_utf8()),
             c if c.is_ascii_alphabetic() || c == '_' => (Ident, run(|c| c.is_ascii_alphanumeric() || c == '_')),
             c if c.is_ascii_digit() => {
                 let digits = run(|c| c.is_ascii_digit());

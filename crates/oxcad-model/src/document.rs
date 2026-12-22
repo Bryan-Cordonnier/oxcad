@@ -70,14 +70,26 @@ pub enum Plane {
     YZ,
 }
 
+/// Where a sketch is drawn.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SketchPlane {
+    Named(Plane),
+    /// On a flat face, seen from outside: see docs/CONTRACTS.md for its axes.
+    Face(FaceQuery),
+    /// Parallel to another one, this far along its normal (negative: the other way).
+    Offset(Box<SketchPlane>, Expr),
+}
+
 /// Points, the curves between them, and the constraints that place them. Points, curves and constraints are designated
 /// by their index here and by their name in the text and in face names; a name is unique in its sketch.
 /// `V` is an [`Expr`] as written, a `f64` once evaluated.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sketch<V = Expr> {
-    pub plane: Plane,
+    pub plane: SketchPlane,
     pub points: Vec<SketchPoint<V>>,
     pub curves: Vec<SketchCurve<V>>,
+    /// Always empty once evaluated: they have become points and curves, after the others.
+    pub rects: Vec<SketchRect<V>>,
     pub constraints: Vec<Constraint<V>>,
 }
 
@@ -120,6 +132,18 @@ pub enum SketchCurveKind<V = Expr> {
         radius: V,
         fixed: bool,
     },
+}
+
+/// A rectangle, its corners rounded or not. Not yet curves: how many it has depends on the value of its radius.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SketchRect<V = Expr> {
+    /// Its curves are `r.bottom`, `r.right`, `r.top`, `r.left`, then `r.corner1` to `r.corner4` from the bottom right,
+    /// counter-clockwise. Those without length do not exist.
+    pub name: String,
+    pub center: [V; 2],
+    pub size: [V; 2],
+    pub corner_radius: Option<V>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -414,7 +438,8 @@ impl fmt::Display for EdgeQueryKind {
     }
 }
 
-/// Clearance hole diameter in mm for a metric screw (ISO 273, medium series).
+/// Clearance hole diameter in mm for a metric screw: ISO 273:1979, medium series.
+// Checked on 22/12/2026 in the identical IS 1821:1987, https://law.resource.org/pub/in/bis/S01/is.1821.1987.pdf
 pub fn clearance_diameter(size: &str) -> Option<f64> {
     Some(match size {
         "M2" => 2.4,
@@ -427,7 +452,8 @@ pub fn clearance_diameter(size: &str) -> Option<f64> {
     })
 }
 
-/// Drill diameter in mm before tapping a metric coarse thread (nominal diameter minus pitch, ISO 2306).
+/// Drill diameter in mm before tapping a metric coarse thread: about the nominal diameter minus the pitch.
+// Checked on 22/12/2026 in https://amesweb.info/Screws/metric-tap-drill-chart.aspx, which cites ISO 2306:1972.
 pub fn tap_diameter(size: &str) -> Option<f64> {
     Some(match size {
         "M2" => 1.6,
@@ -441,12 +467,16 @@ pub fn tap_diameter(size: &str) -> Option<f64> {
 }
 
 /// Diameter and depth in mm of the hole for a heat-set insert.
-// shortcut: only the M3 estimate of the study; complete it with the inserts really used, their makers all differ.
+// M3 x 5.7 of CNC Kitchen: hole of 4.0 mm, at least 1 mm deeper than the insert, checked on 22/12/2026 in
+// https://www.cnckitchen.com/s/CNCKitchen_Heat-Set-Insert-Dimensions-and-Design-Guidelines.pdf
+// shortcut: only this insert; complete it with the ones really used, their makers all differ.
 pub fn heat_insert_hole(size: &str) -> Option<(f64, f64)> {
-    (size == "M3").then_some((4.0, 6.0))
+    (size == "M3").then_some((4.0, 6.7))
 }
 
-/// Theoretical head diameter in mm of a 90 degree countersunk screw (ISO 10642, which starts at M3).
+/// Largest theoretical head diameter in mm of a 90 degree countersunk screw: `dk` of ISO 10642:1997, from M3.
+// Checked on 22/12/2026 in the sample of the standard at standards.iteh.ai (M3, M5, M6, M8) and, for all, in
+// https://www.westfieldfasteners.co.uk/Standards/ScrewBolt-SHCsk-M.html
 pub fn countersink_diameter(size: &str) -> Option<f64> {
     Some(match size {
         "M3" => 6.72,

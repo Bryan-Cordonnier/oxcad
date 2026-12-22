@@ -117,7 +117,7 @@ fn radius_too_large_is_a_clear_error() {
     let text = set_value(BRACKET, "inner_round", "radius", "60").unwrap();
     let error = fails(&text);
     assert!(error.starts_with("error E0505 at equerre.part:35:17: a radius of 60 mm does not fit"), "{error}");
-    assert!(error.contains("hint: try a smaller radius"), "{error}");
+    assert!(error.contains("hint: the largest radius that fits is about 45.99 mm"), "{error}");
 }
 
 #[test]

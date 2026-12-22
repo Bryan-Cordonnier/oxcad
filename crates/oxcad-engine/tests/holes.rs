@@ -45,8 +45,8 @@ fn blind_holes_and_their_floor() {
     assert_middle(&b, "h.floor[1]", [30., 25., 4.]);
     // Inserts have their own depth.
     let b = built(&(plate() + &hole("plate.start", "[(10, 5)]", "size: M3, fit: heat_insert")));
-    close(b.report.volume, 12_000. - disc(4.) * 6.);
-    assert_middle(&b, "h.floor[0]", [10., 5., 6.]);
+    close(b.report.volume, 12_000. - disc(4.) * 6.7);
+    assert_middle(&b, "h.floor[0]", [10., 5., 6.7]);
     let error =
         fails(&(plate() + &hole("plate.end", "[(10, 5), (90, 5)]", "size: M5, fit: tap, depth: 6")), "E0502", "90, 5");
     assert!(error.contains("hole 2 removes no material"), "{error}");
@@ -93,7 +93,7 @@ fn a_face_cut_in_two_still_takes_holes() {
 fn centers_and_countersinks() {
     let post = block("post", [10., 10., 30., 20.], 16., "");
     let b = built(&(plate() + &post + &hole("post.end", "centers_of(post.end)", "size: M3, fit: heat_insert")));
-    assert_middle(&b, "h.floor[0]", [20., 15., 10.]);
+    assert_middle(&b, "h.floor[0]", [20., 15., 9.3]);
     let bad = plate() + &post + &hole("post.end", "centers_of(post.side(left))", "size: M3, fit: heat_insert");
     fails(&bad, "E0405", "post.side(left)");
 

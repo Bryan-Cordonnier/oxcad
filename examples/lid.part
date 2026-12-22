@@ -39,7 +39,7 @@ part "Lid" {
 
     hole screws {
         face: top.end
-        at: box.insert_positions   // exported by box.part (see below)
+        at: box.insert_positions   // exported by box.part
         size: M3
         fit: clearance
         head: countersunk

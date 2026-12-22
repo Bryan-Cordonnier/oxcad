@@ -15,7 +15,7 @@ fn square(d: &mut Draw, [x, y]: Point2, size: f64) -> Vec<usize> {
 }
 
 fn fails(d: &Draw) -> (&'static str, String) {
-    let e = regions(&d.0).unwrap_err();
+    let e = regions(&d.0, Plane::XY.into()).unwrap_err();
     (e.code, e.message)
 }
 
@@ -29,7 +29,7 @@ fn curves_in_any_order_and_direction() {
     d.line(e, c);
     d.arc(a, e, left, false);
     d.arc(c, b, right, false);
-    let found = regions(&d.0).unwrap();
+    let found = regions(&d.0, Plane::XY.into()).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(names(&found[0]), ["c0", "c3", "c1", "c2"]);
     assert!((signed_area(&found[0].segments) - (400. + PI * 25.)).abs() < 1e-9);
@@ -52,7 +52,7 @@ fn holes_and_islands() {
     let (p, q) = (d.at(-10., -10.), d.at(300., 300.));
     let axis = d.line(p, q);
     d.0.curves[axis].construction = true;
-    let found = regions(&d.0).unwrap();
+    let found = regions(&d.0, Plane::XY.into()).unwrap();
     let areas: Vec<(f64, Vec<f64>)> = found
         .iter()
         .map(|r| (signed_area(&r.segments).round(), r.holes.iter().map(|h| signed_area(h).round()).collect()))
@@ -70,7 +70,7 @@ fn a_point_between_an_arc_and_its_chord() {
         d.line(b, a);
         let c = d.at(x, 0.);
         d.circle(c, 1.);
-        let found = regions(&d.0).unwrap();
+        let found = regions(&d.0, Plane::XY.into()).unwrap();
         assert_eq!(found[0].holes.len(), holes);
         assert_eq!(found.len(), 2 - holes);
     }
@@ -88,7 +88,7 @@ fn open_and_ambiguous_contours() {
     assert!(message.contains("nothing meets the end of `c2` at (0, 9)"), "{message}");
 
     d.line(points[3], points[0]);
-    assert!(regions(&d.0).is_ok());
+    assert!(regions(&d.0, Plane::XY.into()).is_ok());
     d.line(points[0], points[2]);
     let (code, message) = fails(&d);
     assert_eq!(code, "E0304");
@@ -144,7 +144,7 @@ fn crossings_and_contacts() {
     for (name, crosses, draw) in cases {
         let mut d = Draw::new();
         draw(&mut d);
-        let result = regions(&d.0);
+        let result = regions(&d.0, Plane::XY.into());
         assert_eq!(result.as_ref().err().map(|e| e.code), crosses.then_some("E0305"), "{name}: {result:?}");
     }
 }
@@ -162,7 +162,7 @@ fn tangent_corners_are_not_crossings() {
         d.line(p[2], p[3]);
         d.line(p[3], p[4]);
         d.line(p[4], p[0]);
-        let found = regions(&d.0).unwrap();
+        let found = regions(&d.0, Plane::XY.into()).unwrap();
         assert!(
             (signed_area(&found[0].segments) - ((r + 1.) * (r + 1.) - r * r * (1. - PI / 4.))).abs() < 1e-6 * r.max(1.)
         );
@@ -184,5 +184,5 @@ fn curves_without_length_or_surface() {
     let (a, o) = (d.at(1., 1.), d.at(2., 1.));
     d.arc(a, a, o, true);
     assert_eq!(fails(&d).0, "E0302");
-    assert_eq!(regions(&Draw::new().0), Ok(vec![]));
+    assert_eq!(regions(&Draw::new().0, Plane::XY.into()), Ok(vec![]));
 }

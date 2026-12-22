@@ -2586,6 +2586,7 @@ name = "oxcad-lang"
 version = "0.1.0"
 dependencies = [
  "oxcad-model",
+ "oxcad-sketch",
  "rowan",
 ]
 
