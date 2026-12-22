@@ -11,6 +11,9 @@ pub use solve::{Solution, SolveError, drag, solve};
 use contour::JOINED;
 use oxcad_model::*;
 
+/// Largest dimension or position (mm): the limit of the engine, known here so that a drawing can refuse at once.
+pub const LARGEST: f64 = 1e5;
+
 /// Replaces every calculation by its value.
 pub fn evaluate(sketch: &Sketch, values: &Values) -> Result<Sketch<f64>, Diagnostic> {
     let points = sketch.points.iter().map(|p| {
@@ -107,7 +110,14 @@ fn add_rect(sketch: &mut Sketch<f64>, rect: &SketchRect, values: &Values) -> Res
 
 fn evaluate_kind(kind: &ConstraintKind, values: &Values) -> Result<ConstraintKind<f64>, Diagnostic> {
     use ConstraintKind::*;
-    let length = |value| values.positive("this dimension", value);
+    let length = |expr: &Expr| {
+        let value = values.positive("this dimension", expr)?;
+        if value > LARGEST {
+            let message = format!("this dimension is at most {LARGEST} mm, it is {value}");
+            return Err(Diagnostic::new("E0203", message, expr.span.clone()).with_limit(LARGEST));
+        }
+        Ok(value)
+    };
     Ok(match kind {
         &Coincident { a, b } => Coincident { a, b },
         &OnCurve { point, curve } => OnCurve { point, curve },

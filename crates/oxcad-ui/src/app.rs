@@ -10,6 +10,7 @@ use crate::session::{Session, Slot, Target, export_stl};
 use crate::sketching::Sketching;
 use crate::words::{Lang, typed_number};
 use egui::{self, Color32, Key, KeyboardShortcut, Modifiers, Panel, Theme, Visuals};
+use oxcad_model::FeatureKind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
@@ -109,6 +110,7 @@ impl App {
     /// Gives up the changes that could not be saved.
     pub(crate) fn reload(&mut self) {
         self.typing = None;
+        self.sketching = None;
         if let Some(path) = self.session.document.as_ref().map(|d| d.path().to_path_buf())
             && self.session.open(&path).is_err()
         {
@@ -122,10 +124,14 @@ impl App {
         let Some((slot, text)) = self.typing.take() else { return };
         // The field shows rounded values: only what the user changed counts.
         if Some(&text) != self.shown(&slot).as_ref()
-            && let Some(value) = typed_number(&text)
         {
-            self.notice = None;
-            self.session.enter(slot, value);
+            match typed_number(&text) {
+                Some(value) => {
+                    self.notice = None;
+                    self.session.enter(slot, value);
+                }
+                None => sketching::not_a_number(self),
+            }
         }
     }
 
@@ -139,6 +145,11 @@ impl App {
         // One thing at a time.
         if self.sketching.is_some() || self.creating.is_some() {
             return;
+        }
+        if let Target::Feature(name) = &target
+            && self.session.feature(name).is_some_and(|f| matches!(f.kind, FeatureKind::Sketch(_)))
+        {
+            return sketching::start(self, name);
         }
         self.session.edit(target);
     }

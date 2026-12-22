@@ -16,9 +16,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let at = |p: Pos2| <[f32; 2]>::from(p - rect.center());
     let mut hover = None;
+    sketch_view::prepare(app, rect);
     let scene = app.session.scene.clone();
     if let Some(scene) = &scene {
-        if std::mem::take(&mut app.fit) {
+        if app.sketching.is_none() && std::mem::take(&mut app.fit) {
             app.camera.fit(&scene.mesh.positions, rect.size().into());
         }
         navigate(app, ui, &response, scene, at);
@@ -80,7 +81,10 @@ fn navigate(
 ) {
     if response.drag_started_by(PointerButton::Primary) {
         let start = ui.input(|i| i.pointer.press_origin());
-        app.turning = start.is_some_and(|p| scene.pick(&app.camera, at(p)).is_none());
+        app.turning = start.is_some_and(|p| match app.sketching {
+            Some(_) => sketch_view::is_empty(app, p),
+            None => scene.pick(&app.camera, at(p)).is_none(),
+        });
     }
     let delta = response.drag_delta();
     let middle = response.dragged_by(PointerButton::Middle);
@@ -235,7 +239,7 @@ fn notice(app: &App, ui: &mut egui::Ui) {
     card(ui, |ui| _ = ui.colored_label(color.unwrap_or(ui.visuals().text_color()), text));
 }
 
-fn capital(text: &str) -> String {
+pub(super) fn capital(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }

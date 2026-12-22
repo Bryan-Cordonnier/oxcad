@@ -2,9 +2,8 @@
 
 mod common;
 
-use common::Window;
+use common::{PLATE, Window, check_words};
 use egui::{Key, Modifiers, PointerButton, Pos2, vec2};
-use oxcad_model::{FeatureKind, Part};
 use oxcad_ui::scene::Selection;
 use oxcad_ui::session::Target;
 use oxcad_ui::words::Lang;
@@ -12,27 +11,6 @@ use std::fs;
 use std::path::PathBuf;
 
 const BRACKET: &str = include_str!("../../../examples/equerre.part");
-/// A sketch with dimensions.
-const PLATE: &str = r#"part "Plate" {
-    params { h_out = 30 }
-    sketch outline {
-        plane: XY
-        point origin at (0, 0)
-        point p2 near (41, 1)
-        point p3 near (39, 29)
-        line bottom from origin to p2
-        line right from p2 to p3
-        line back from p3 to origin
-        constrain {
-            flat: horizontal(bottom)
-            wide: length(bottom, 40)
-            high: distance(p3, bottom, h_out)
-            corner: angle(bottom, right, 90)
-        }
-    }
-    extrude base_block { profile: outline, distance: 4 }
-}
-"#;
 /// Every other kind of function. The quarter of a ring is a body of its own until the last one.
 const SHAPES: &str = r#"part "Shapes" {
     params { h_box = 20 }
@@ -156,6 +134,17 @@ fn a_dimension_of_a_sketch() {
     assert_eq!(w.text(), PLATE.replace("(bottom, 40)", "(bottom, 50)").replace("right, 90", "right, 80"));
     assert!(w.harness.state().session.is_up_to_date());
     w.capture("21-sketch");
+
+    // A number that follows a parameter asks, in a sketch too.
+    w.type_in("Cote 2 · Distance", "35");
+    w.harness.key_press(Key::Enter);
+    w.settle();
+    assert!(w.text().contains("h_out = 30"), "nothing changes before the answer");
+    w.capture("24-sketch-question");
+    w.click("Changer « Paramètre 1 » partout : 35 mm");
+    assert!(w.text().contains("h_out = 35"));
+    w.click("✔ Terminer l'esquisse");
+    assert!(w.harness.state().sketching.is_none() && w.harness.state().session.can_export());
 }
 
 #[test]
@@ -218,56 +207,6 @@ fn a_file_changed_elsewhere_asks() {
     w.capture("20-changed-elsewhere");
     w.click("Enregistrer ma version");
     assert_eq!(w.text(), BRACKET.replace("distance: 0.6", "distance: 0.4"));
-}
-
-/// Decision of 21/12: no code, reference or internal name on the screen. `part` is `None` when it cannot be read.
-fn is_internal(word: &str, part: Option<&Part>) -> bool {
-    let mut names: Vec<String> = Vec::new();
-    if let Some(p) = part {
-        names.extend(p.params.iter().map(|x| x.name.clone()));
-        for f in &p.features {
-            names.push(f.name.clone());
-            if let FeatureKind::Sketch(s) = &f.kind {
-                let inside = s.points.iter().map(|x| &x.name).chain(s.curves.iter().map(|x| &x.name));
-                let inside = inside.chain(s.constraints.iter().map(|x| &x.name)).chain(s.rects.iter().map(|x| &x.name));
-                // One letter is also a French word: "a", "c".
-                names.extend(inside.filter(|n| n.len() > 1).cloned());
-            }
-        }
-    }
-    // Plain words of the window ("First wall") or of the comments of the examples, which are also names there.
-    names.retain(|n| !["wall", "axle", "plate"].contains(&n.as_str()));
-    // Comments are the words of the user, `Profile` or `Width` in them is no leak: compare exact words.
-    let leak = word.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| names.iter().any(|n| n == w));
-    leak || ["_", "`", "E0", "side(", "edge_between", ".part", "{", ";", "["].iter().any(|c| word.contains(c))
-}
-
-/// Opens the settings of everything, in both languages.
-fn check_words(w: &mut Window) {
-    let part = w.harness.state().session.part().cloned();
-    let features = part.iter().flat_map(|p| &p.features).map(|f| Target::Feature(f.name.clone()));
-    for target in features.chain([Target::Params]) {
-        for lang in [Lang::Fr, Lang::En] {
-            let app = w.harness.state_mut();
-            app.lang = lang;
-            app.session.edit(target.clone());
-            w.harness.run();
-            let words = w.words();
-            assert!(words.len() > 8, "{words:?}");
-            for word in &words {
-                assert!(!is_internal(word, part.as_ref()), "{:?}, {target:?}, {lang:?}: {word:?}", w.part);
-            }
-        }
-    }
-    // Every face and edge, in words too.
-    let Some(scene) = w.harness.state().session.scene.clone() else { return };
-    for lang in [Lang::Fr, Lang::En] {
-        let faces = scene.face_names.iter().map(|f| scene.names.face(lang, f));
-        let edges = scene.edge_queries.iter().flatten().map(|e| scene.names.edge(lang, e));
-        for word in faces.chain(edges) {
-            assert!(!is_internal(&word, part.as_ref()), "{:?}: {word:?}", w.part);
-        }
-    }
 }
 
 #[test]
