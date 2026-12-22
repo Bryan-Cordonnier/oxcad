@@ -98,6 +98,8 @@ pub(crate) fn lex(text: &str) -> Vec<(SyntaxKind, &str)> {
         let line = || rest.find('\n').unwrap_or(rest.len());
         let (kind, len) = match first {
             c if c.is_whitespace() => (Whitespace, run(char::is_whitespace)),
+            // The invisible mark that some Windows editors put first.
+            '\u{feff}' if rest.len() == text.len() => (Whitespace, first.len_utf8()),
             c if c.is_ascii_alphabetic() || c == '_' => (Ident, run(|c| c.is_ascii_alphanumeric() || c == '_')),
             c if c.is_ascii_digit() => {
                 let digits = run(|c| c.is_ascii_digit());
