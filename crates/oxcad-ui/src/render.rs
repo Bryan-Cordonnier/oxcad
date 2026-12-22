@@ -272,6 +272,11 @@ impl PartBuffers {
                 (0..3).for_each(|k| sum[k] += normal[k]);
             }
         }
+        // Samples just outside of a thin triangle extrapolate the normal: with unequal lengths it could turn over.
+        for normal in normals.values_mut() {
+            let length = normal.iter().map(|x| x * x).sum::<f32>().sqrt().max(f32::MIN_POSITIVE);
+            *normal = normal.map(|x| x / length);
+        }
         let vertex = |p: [f32; 3], q: [f32; 3], id: usize| p.into_iter().chain(q).chain([id as f32]);
         let faces = corners().flat_map(|(t, f)| t.map(|i| (i, *f)));
         let faces = faces.flat_map(|(i, f)| vertex(mesh.positions[i as usize], normals[&(i, f)], f as usize));

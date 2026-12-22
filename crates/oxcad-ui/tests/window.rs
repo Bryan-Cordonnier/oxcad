@@ -10,6 +10,7 @@ use oxcad_ui::session::Target;
 use oxcad_ui::words::Lang;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 const BRACKET: &str = include_str!("../../../examples/equerre.part");
@@ -72,13 +73,19 @@ const SHAPES: &str = r#"part "Shapes" {
 "#;
 const SIZE: [f32; 2] = [1280., 800.];
 
+/// The Vulkan loader crashes when a thread opens a window while another one draws. The program only has one window.
+static ONE_WINDOW: Mutex<()> = Mutex::new(());
+
 struct Window {
     harness: Harness<'static, App>,
     part: PathBuf,
+    /// Last: released once the window is closed.
+    _alone: MutexGuard<'static, ()>,
 }
 
 impl Window {
     fn new(test: &str, text: &str) -> Self {
+        let alone = ONE_WINDOW.lock().unwrap_or_else(PoisonError::into_inner);
         let part = std::env::temp_dir().join(format!("oxcad-window-{test}-{}.part", std::process::id()));
         fs::write(&part, text).unwrap();
         let harness = Harness::builder()
@@ -87,7 +94,7 @@ impl Window {
             .with_max_steps(200)
             .wgpu()
             .build_eframe(|cc| App::new(cc));
-        let mut window = Self { harness, part };
+        let mut window = Self { harness, part, _alone: alone };
         window.harness.state_mut().open(&window.part);
         window.settle();
         window
@@ -302,6 +309,7 @@ fn the_other_functions() {
     }
     w.double_click("Trous 2");
     w.capture("23-insert");
+    drop(w);
 
     let end = SHAPES.find("    combine").unwrap();
     let w = Window::new("pieces", &(SHAPES[..end].to_string() + "}\n"));
