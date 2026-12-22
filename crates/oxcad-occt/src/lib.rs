@@ -42,6 +42,13 @@ mod ffi {
     struct Output {
         shape: UniquePtr<Shape>,
         origins: Vec<Origin>,
+        /// Some matter holds only by an edge or a point.
+        pinched: bool,
+    }
+    enum Boolean {
+        Fuse,
+        Cut,
+        Common,
     }
     struct EdgeFaces {
         faces: [usize; 2],
@@ -66,6 +73,9 @@ mod ffi {
         fn fillet(shape: &Shape, edges: &[usize], radius: f64) -> Result<Output>;
         fn chamfer(shape: &Shape, edges: &[usize], distance: f64) -> Result<Output>;
         fn drill(shape: &Shape, tools: &[Tool]) -> Result<Output>;
+        fn combine(a: &Shape, b: &Shape, kind: Boolean) -> Result<Output>;
+        fn group(a: &Shape, b: &Shape) -> Result<UniquePtr<Shape>>;
+        fn solids(shape: &Shape) -> Result<usize>;
         fn edges(shape: &Shape) -> Result<Vec<EdgeFaces>>;
         fn volume(shape: &Shape) -> Result<f64>;
         fn bounds(shape: &Shape) -> Result<[f64; 6]>;
@@ -82,12 +92,29 @@ pub struct OpResult {
     pub history: Vec<FaceOrigin>,
 }
 
+/// How two shapes meet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contact {
+    Apart,
+    /// Only along an edge or at a point: the result cannot be made.
+    Edge,
+    /// They overlap or share a surface.
+    Joined,
+}
+
 fn failed(e: cxx::Exception) -> KernelError {
     KernelError(e.what().to_owned())
 }
 
 fn finish(output: Result<ffi::Output, cxx::Exception>) -> Result<OpResult, KernelError> {
     let output = output.map_err(failed)?;
+    if output.pinched {
+        return Err(KernelError("some matter would hold only by an edge or a point".into()));
+    }
+    Ok(converted(output))
+}
+
+fn converted(output: ffi::Output) -> OpResult {
     let history = output
         .origins
         .iter()
@@ -101,7 +128,7 @@ fn finish(output: Result<ffi::Output, cxx::Exception>) -> Result<OpResult, Kerne
             _ => FaceOrigin::Unknown,
         })
         .collect();
-    Ok(OpResult { shape: Shape(output.shape), history })
+    OpResult { shape: Shape(output.shape), history }
 }
 
 /// Largest gap between points that should be the same (mm); OpenCascade uses the same value.
@@ -176,6 +203,42 @@ impl Shape {
             })
             .collect();
         finish(ffi::drill(&self.0, &tools))
+    }
+
+    /// Both shapes in one, and how they met. In the history of `fuse`, `cut` and `common`, the faces of `other` are
+    /// numbered after those of `self`. Coplanar faces are not merged, so that each keeps its name.
+    pub fn fuse(&self, other: &Shape) -> Result<(Contact, OpResult), KernelError> {
+        let output = ffi::combine(&self.0, &other.0, ffi::Boolean::Fuse).map_err(failed)?;
+        let pinched = output.pinched;
+        let op = converted(output);
+        let contact = if pinched {
+            Contact::Edge
+        } else if op.shape.solids()? < self.solids()? + other.solids()? {
+            Contact::Joined
+        } else {
+            Contact::Apart
+        };
+        Ok((contact, op))
+    }
+
+    /// Removes `other`.
+    pub fn cut(&self, other: &Shape) -> Result<OpResult, KernelError> {
+        finish(ffi::combine(&self.0, &other.0, ffi::Boolean::Cut))
+    }
+
+    /// Keeps what is in both.
+    pub fn common(&self, other: &Shape) -> Result<OpResult, KernelError> {
+        finish(ffi::combine(&self.0, &other.0, ffi::Boolean::Common))
+    }
+
+    /// Both shapes side by side, untouched. Faces and edges of `other` are numbered after those of `self`.
+    pub fn group(&self, other: &Shape) -> Result<Shape, KernelError> {
+        Ok(Shape(ffi::group(&self.0, &other.0).map_err(failed)?))
+    }
+
+    /// Number of separate solids.
+    pub fn solids(&self) -> Result<usize, KernelError> {
+        ffi::solids(&self.0).map_err(failed)
     }
 
     /// For each edge, the faces on its two sides (the same face twice on a seam).

@@ -1,6 +1,7 @@
 #include "oxcad-occt/cpp/facade.h"
 #include "oxcad-occt/src/lib.rs.h"
 
+#include <BRepAlgoAPI_BooleanOperation.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -8,12 +9,14 @@
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
@@ -23,6 +26,7 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Pln.hxx>
 #include <cmath>
@@ -38,14 +42,45 @@ Shape::Shape(const TopoDS_Shape &s) : shape(s) {
 
 namespace {
 
+std::vector<TopoDS_Shape> solids_of(const TopoDS_Shape &s) {
+  std::vector<TopoDS_Shape> solids;
+  for (TopExp_Explorer e(s, TopAbs_SOLID); e.More(); e.Next())
+    solids.push_back(e.Current());
+  return solids;
+}
+
+// Operations wrap even a single solid in a compound, which some later operations refuse.
+TopoDS_Shape unwrap(const TopoDS_Shape &s) {
+  std::vector<TopoDS_Shape> solids = solids_of(s);
+  return solids.size() == 1 ? solids[0] : s;
+}
+
+// True when matter holds only by an edge or a point somewhere: it cannot be made.
+bool is_pinched(const Shape &s) {
+  for (int e = 1; e <= s.edges.Extent(); e++)
+    if (s.edges(e).Extent() > 2)
+      return true;
+  // shortcut: a solid that touches itself at a single point is not seen; check vertices if a part ever does it.
+  std::vector<TopoDS_Shape> solids = solids_of(s.shape);
+  for (size_t i = 0; i < solids.size(); i++)
+    for (size_t j = 0; j < i; j++) {
+      BRepExtrema_DistShapeShape distance(solids[i], solids[j]);
+      if (!distance.IsDone())
+        throw std::runtime_error("OpenCascade could not measure the distance between two pieces");
+      if (distance.Value() < 1e-6)
+        return true;
+    }
+  return false;
+}
+
 // Checks the result of an operation and collects the origin of each of its faces.
 struct Result {
   std::unique_ptr<Shape> shape;
   rust::Vec<Origin> origins;
 
-  explicit Result(const TopoDS_Shape &s) : shape(std::make_unique<Shape>(s)) {
+  explicit Result(const TopoDS_Shape &s) : shape(std::make_unique<Shape>(unwrap(s))) {
     if (!TopExp_Explorer(s, TopAbs_SOLID).More())
-      throw std::runtime_error("the result is not a solid");
+      throw std::runtime_error("no volume is left");
     if (!BRepCheck_Analyzer(s).IsValid())
       throw std::runtime_error("the result is not a valid shape");
     for (int i = 0; i < shape->faces.Extent(); i++)
@@ -69,7 +104,10 @@ struct Result {
     mark(face, kind, index);
   }
 
-  Output take() { return {std::move(shape), std::move(origins)}; }
+  Output take() {
+    bool pinched = is_pinched(*shape);
+    return {std::move(shape), std::move(origins), pinched};
+  }
 };
 
 gp_Pnt pnt(const Point &p) { return gp_Pnt(p.xyz[0], p.xyz[1], p.xyz[2]); }
@@ -157,6 +195,36 @@ Output drill(const Shape &in, rust::Slice<const Tool> tools) {
   }
   return out.take();
 }
+
+Output combine(const Shape &a, const Shape &b, Boolean kind) {
+  TopTools_ListOfShape arguments, tools;
+  arguments.Append(a.shape);
+  tools.Append(b.shape);
+  BRepAlgoAPI_BooleanOperation op;
+  op.SetArguments(arguments);
+  op.SetTools(tools);
+  op.SetOperation(kind == Boolean::Fuse ? BOPAlgo_FUSE : kind == Boolean::Cut ? BOPAlgo_CUT : BOPAlgo_COMMON);
+  op.Build();
+  if (!op.IsDone() || op.HasErrors())
+    throw std::runtime_error("OpenCascade could not combine the shapes");
+  Result out(op.Shape());
+  for (int f = 1; f <= a.faces.Extent(); f++)
+    out.mark_modified(op, a.faces(f), OriginKind::Kept, f - 1);
+  for (int f = 1; f <= b.faces.Extent(); f++)
+    out.mark_modified(op, b.faces(f), OriginKind::Kept, a.faces.Extent() + f - 1);
+  return out.take();
+}
+
+std::unique_ptr<Shape> group(const Shape &a, const Shape &b) {
+  TopoDS_Compound both;
+  BRep_Builder builder;
+  builder.MakeCompound(both);
+  builder.Add(both, a.shape);
+  builder.Add(both, b.shape);
+  return std::make_unique<Shape>(both);
+}
+
+size_t solids(const Shape &in) { return solids_of(in.shape).size(); }
 
 rust::Vec<EdgeFaces> edges(const Shape &in) {
   rust::Vec<EdgeFaces> out;

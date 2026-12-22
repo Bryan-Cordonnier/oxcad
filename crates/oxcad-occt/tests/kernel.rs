@@ -1,5 +1,5 @@
 use oxcad_model::{Curve, Cylinder, FaceOrigin, Frame, Plane, Profile, Segment};
-use oxcad_occt::{OpResult, extrude};
+use oxcad_occt::{Contact, OpResult, extrude};
 use std::f64::consts::{PI, TAU};
 
 /// 40 x 30 x 50 box, faces from the segments: 0 is y=0, 1 is x=40, 2 is y=30, 3 is x=0.
@@ -176,4 +176,62 @@ fn inconsistent_profiles_are_refused() {
         let error = extrude(&profile(segments), 0., 1.).err().expect(expected);
         assert!(error.0.contains(expected), "{error} instead of {expected}");
     }
+}
+
+/// Box with its low corner at `low`.
+fn block(low: [f64; 3], size: [f64; 3]) -> OpResult {
+    let [x, y, z] = low;
+    let corners = [[x, y], [x + size[0], y], [x + size[0], y + size[1]], [x, y + size[1]]];
+    let segments = (0..4).map(|i| Segment::line(i.to_string(), corners[i], corners[(i + 1) % 4])).collect();
+    extrude(&Profile { frame: Frame::from(Plane::XY), segments }, z, z + size[2]).unwrap()
+}
+
+/// Cylinder lying along Y from y = -10 to 10, centred at x = 0 and at this height.
+fn lying_cylinder(z: f64, radius: f64) -> OpResult {
+    extrude(&profile(vec![Segment::arc("rim", [radius, z], [0., z], TAU)]), -10., 10.).unwrap()
+}
+
+#[test]
+fn contacts_are_told_apart() {
+    let base = block([-20., -20., 0.], [40., 40., 10.]).shape;
+    for (what, other, contact, volume) in [
+        ("overlap", block([0., 0., 5.], [10., 10., 10.]).shape, Contact::Joined, 16_500.),
+        ("inside", block([0., 0., 2.], [5., 5., 5.]).shape, Contact::Joined, 16_000.),
+        ("face", block([0., 0., 10.], [10., 10., 10.]).shape, Contact::Joined, 17_000.),
+        ("edge", block([20., 0., 10.], [10., 10., 10.]).shape, Contact::Edge, 0.),
+        ("point", block([20., 20., 10.], [10., 10., 10.]).shape, Contact::Edge, 0.),
+        ("apart", block([0., 0., 11.], [10., 10., 10.]).shape, Contact::Apart, 17_000.),
+        ("line under a cylinder", lying_cylinder(15., 5.).shape, Contact::Edge, 0.),
+        ("cylinder just above", lying_cylinder(15.01, 5.).shape, Contact::Apart, 16_000. + 500. * PI),
+    ] {
+        for (a, b) in [(&base, &other), (&other, &base)] {
+            let (found, op) = a.fuse(b).unwrap();
+            assert_eq!(found, contact, "{what}");
+            if contact != Contact::Edge {
+                close(op.shape.volume().unwrap(), volume);
+                assert!(!op.history.contains(&FaceOrigin::Unknown), "{what}");
+                assert!(op.shape.tessellate(0.05, 0.2).unwrap().is_watertight(), "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn cut_and_common_number_the_second_shape_after_the_first() {
+    let (a, b) = (block([0., 0., 0.], [10., 10., 10.]), block([5., 0., 0.], [10., 10., 10.]));
+    let left = a.shape.cut(&b.shape).unwrap();
+    close(left.shape.volume().unwrap(), 500.);
+    // The new wall comes from the face x = 5 of the second box, which is its segment 3.
+    face(&left, FaceOrigin::Kept(6 + face(&b, FaceOrigin::Segment(3))));
+    close(a.shape.common(&b.shape).unwrap().shape.volume().unwrap(), 500.);
+    let far = block([50., 0., 0.], [1., 1., 1.]);
+    assert!(a.shape.common(&far.shape).is_err());
+    assert!(a.shape.cut(&a.shape).is_err());
+    let both = a.shape.group(&far.shape).unwrap();
+    assert_eq!((both.solids().unwrap(), both.edges().unwrap().len()), (2, 24));
+    // Two halves left hanging by an edge.
+    let corner = block([10., 10., 0.], [10., 10., 10.]);
+    let square = block([0., 0., 0.], [20., 20., 10.]);
+    let rest = square.shape.cut(&a.shape).unwrap();
+    assert!(rest.shape.cut(&corner.shape).is_err());
 }

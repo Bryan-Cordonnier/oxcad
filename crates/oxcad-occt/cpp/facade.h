@@ -6,6 +6,7 @@
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS_Shape.hxx>
+#include <cstdint>
 #include <exception>
 #include <memory>
 #include <string>
@@ -32,6 +33,7 @@ struct Tool;
 struct EdgeFaces;
 struct Output;
 struct RawMesh;
+enum class Boolean : std::uint8_t;
 
 // Immutable solid with its numbered faces and edges (numbers are only valid for this shape).
 struct Shape {
@@ -45,6 +47,9 @@ Output extrude(rust::Slice<const Segment> segments, const Point &normal, const P
 Output fillet(const Shape &in, rust::Slice<const size_t> edges, double radius);
 Output chamfer(const Shape &in, rust::Slice<const size_t> edges, double distance);
 Output drill(const Shape &in, rust::Slice<const Tool> tools);
+Output combine(const Shape &a, const Shape &b, Boolean kind);
+std::unique_ptr<Shape> group(const Shape &a, const Shape &b);
+size_t solids(const Shape &in);
 rust::Vec<EdgeFaces> edges(const Shape &in);
 double volume(const Shape &in);
 std::array<double, 6> bounds(const Shape &in);
