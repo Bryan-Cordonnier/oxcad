@@ -206,7 +206,7 @@ fn a_part_that_uses_another_one() {
     // The value of the other part is not offered to be changed from here.
     session.edit(Target::Params);
     session.enter(Slot::Param("leg".into()), 70.);
-    assert_eq!(session.editing.as_ref().unwrap().question.as_ref().unwrap().param, None);
+    assert_eq!(session.question().unwrap().param, None);
 }
 
 #[test]

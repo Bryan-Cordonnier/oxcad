@@ -1,6 +1,7 @@
 //! Drawing a sketch with the mouse: what is being drawn, without any screen. Owned by the sketch agent.
 
 use crate::app::App;
+use oxcad_model::*;
 
 pub struct Sketching {
     /// Internal name of the sketch.
@@ -17,4 +18,15 @@ pub fn start(app: &mut App, sketch: &str) {
 pub fn back(app: &mut App) {
     app.session.show_until(None);
     app.sketching = None;
+}
+
+/// Refuses a part whose sketch has a wrong dimension, or dimensions that contradict each other.
+pub fn check(part: &Part, sketch: &str) -> Result<(), Diagnostic> {
+    let values = Values::new(&part.params)?;
+    for feature in part.features.iter().filter(|f| f.name == sketch) {
+        if let FeatureKind::Sketch(sketch) = &feature.kind {
+            oxcad_sketch::solve(&oxcad_sketch::evaluate(sketch, &values)?).map_err(|e| e.diagnostic)?;
+        }
+    }
+    Ok(())
 }

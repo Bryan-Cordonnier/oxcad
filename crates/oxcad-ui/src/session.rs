@@ -3,6 +3,7 @@
 
 use crate::document::{Document, SaveError, write_atomic};
 use crate::scene::{Scene, Selection};
+use crate::sketching::check;
 use crate::words::{Names, dimension, is_from_elsewhere};
 use crate::worker::{self, Reply, Request};
 use oxcad_engine::SketchReport;
@@ -23,6 +24,18 @@ pub enum Slot {
     HoleAt(String, usize, usize),
     /// Sketch, then constraint.
     Dimension(String, String),
+    /// Sketch, then a `rect` or a `circle { .. }` in it, then its field.
+    Shape(String, String, &'static str),
+}
+
+impl Slot {
+    /// The sketch that this number shapes.
+    fn sketch(&self) -> Option<&str> {
+        match self {
+            Slot::Dimension(sketch, _) | Slot::Shape(sketch, ..) => Some(sketch),
+            _ => None,
+        }
+    }
 }
 
 /// The user typed a number over a value that follows a parameter or a calculation: we ask, never decide.
@@ -44,7 +57,6 @@ pub struct Editing {
     pub target: Target,
     /// Where ✖ goes back to.
     before: String,
-    pub question: Option<Question>,
 }
 
 pub struct Session {
@@ -56,6 +68,9 @@ pub struct Session {
     pub save_error: Option<SaveError>,
     pub selection: Option<Selection>,
     pub editing: Option<Editing>,
+    question: Option<Question>,
+    /// Why the last number typed in a sketch was refused. The part did not change.
+    pub refused: Option<Diagnostic>,
     /// A text shown but not in the part yet, while a new function is set up.
     tried: Option<(String, Result<Part, Diagnostic>)>,
     /// The view stops after this function: what comes later is not rebuilt.
@@ -89,6 +104,8 @@ impl Session {
             save_error: None,
             selection: None,
             editing: None,
+            question: None,
+            refused: None,
             tried: None,
             until: None,
             revision: 0,
@@ -106,6 +123,7 @@ impl Session {
         self.save_error = None;
         self.selection = None;
         self.editing = None;
+        (self.question, self.refused) = (None, None);
         self.tried = None;
         self.until = None;
         self.rebuild();
@@ -237,6 +255,7 @@ impl Session {
     }
 
     fn changed(&mut self) {
+        self.refused = None;
         self.save(false);
         self.rebuild();
     }
@@ -262,9 +281,8 @@ impl Session {
         };
         if self.editing.as_ref().is_some_and(|e| !exists(&e.target)) {
             self.editing = None;
-        } else if let Some(editing) = &mut self.editing {
-            editing.question = None;
         }
+        self.question = None;
     }
 
     pub fn feature(&self, name: &str) -> Option<&Feature> {
@@ -277,11 +295,11 @@ impl Session {
             return;
         }
         let before = self.document.as_ref().map(|d| d.text().to_string()).unwrap_or_default();
-        self.editing = Some(Editing { target, before, question: None });
+        self.editing = Some(Editing { target, before });
     }
 
     pub fn question(&self) -> Option<&Question> {
-        self.editing.as_ref()?.question.as_ref()
+        self.question.as_ref()
     }
 
     pub fn accept(&mut self) {
@@ -292,6 +310,7 @@ impl Session {
 
     /// Back to the values found when the settings were opened, as one step that can be undone.
     pub fn cancel(&mut self) {
+        self.question = None;
         if let (Some(editing), Some(document)) = (self.editing.take(), &mut self.document)
             && document.replace(editing.before)
         {
@@ -301,10 +320,8 @@ impl Session {
 
     /// Escape: first forgets the question, then closes the settings.
     pub fn back(&mut self) {
-        match &mut self.editing {
-            Some(Editing { question: question @ Some(_), .. }) => *question = None,
-            Some(_) => self.editing = None,
-            None => self.selection = None,
+        if self.question.take().is_none() && self.editing.take().is_none() {
+            self.selection = None;
         }
     }
 
@@ -315,6 +332,25 @@ impl Session {
             Slot::HoleAt(feature, hole, axis) => {
                 return match &self.feature(feature)?.kind {
                     FeatureKind::Hole(Hole { at: HolePositions::Points(at), .. }) => at.get(*hole)?.get(*axis),
+                    _ => None,
+                };
+            }
+            Slot::Shape(feature, name, field) => {
+                let FeatureKind::Sketch(s) = &self.feature(feature)?.kind else { return None };
+                if let Some(rect) = s.rects.iter().find(|r| r.name == *name) {
+                    return match *field {
+                        "size.x" => Some(&rect.size[0]),
+                        "size.y" => Some(&rect.size[1]),
+                        _ => rect.corner_radius.as_ref(),
+                    };
+                }
+                return match &s.curves.iter().find(|c| c.name == *name)?.kind {
+                    // The language reads `diameter: d` as the radius `d / 2`.
+                    SketchCurveKind::Circle {
+                        radius: Expr { kind: ExprKind::Binary(_, diameter, _), .. },
+                        fixed: true,
+                        ..
+                    } => Some(diameter),
                     _ => None,
                 };
             }
@@ -351,9 +387,10 @@ impl Session {
 
     /// The user typed a number.
     pub fn enter(&mut self, slot: Slot, value: f64) {
+        self.refused = None;
         let Some(expr) = self.expr(&slot) else { return };
         if is_number(expr) {
-            return self.write(&slot, value);
+            return self.write(&slot, value, slot.sketch());
         }
         let param = match &expr.kind {
             ExprKind::Param(name)
@@ -363,32 +400,51 @@ impl Session {
             }
             _ => None,
         };
-        if let Some(editing) = &mut self.editing {
-            editing.question = Some(Question { slot, value, param });
-        }
+        self.question = Some(Question { slot, value, param });
     }
 
     /// Answers the question: changes the parameter for the whole part, or replaces the link by the number.
     pub fn answer(&mut self, everywhere: bool) {
-        let Some(question) = self.editing.as_mut().and_then(|e| e.question.take()) else { return };
-        let slot = match question.param {
-            Some(param) if everywhere => Slot::Param(param),
-            _ => question.slot,
+        let Some(question) = self.question.take() else { return };
+        let slot = match &question.param {
+            Some(param) if everywhere => &Slot::Param(param.clone()),
+            _ => &question.slot,
         };
-        self.write(&slot, question.value);
+        self.write(slot, question.value, question.slot.sketch());
     }
 
-    fn write(&mut self, slot: &Slot, value: f64) {
+    /// `sketch`: the one being drawn. A number that it cannot follow is refused, the drawing never breaks.
+    fn write(&mut self, slot: &Slot, value: f64, sketch: Option<&str>) {
         let value = value.to_string();
+        if let Some(sketch) = sketch {
+            match self.checked(slot, &value, sketch) {
+                Ok(text) => self.finish(Ok(self.document.as_mut().is_some_and(|d| d.replace(text)))),
+                Err(error) => self.refused = Some(error),
+            }
+            return;
+        }
         let span = self.expr(slot).map(|e| e.span.clone());
         let (Some(document), Some(span)) = (&mut self.document, span) else { return };
         let result = match slot {
             Slot::Param(name) => document.set("params", name, &value),
             Slot::Field(feature, field) => document.set(feature, field, &value),
-            Slot::Dimension(feature, name) => document.set(feature, name, &value),
             Slot::HoleAt(feature, ..) => document.set_in_list(feature, "at", &span, &value),
+            Slot::Dimension(..) | Slot::Shape(..) => unreachable!("they have a sketch"),
         };
         self.finish(result);
+    }
+
+    /// The text with this number, if the sketch can follow it.
+    fn checked(&self, slot: &Slot, value: &str, sketch: &str) -> Result<String, Diagnostic> {
+        let document = self.document.as_ref().expect("the slot was read in it");
+        let text = match slot {
+            Slot::Param(name) => document.with("params", name, value),
+            Slot::Dimension(sketch, name) => document.with(sketch, name, value),
+            Slot::Shape(sketch, name, field) => document.with(&format!("{sketch}.{name}"), field, value),
+            Slot::Field(..) | Slot::HoleAt(..) => unreachable!("not in a sketch"),
+        }?;
+        check(&document.read(&text)?, sketch)?;
+        Ok(text)
     }
 
     /// What the last rebuild says of a sketch, when it is about the current text.
