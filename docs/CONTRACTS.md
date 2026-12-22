@@ -33,7 +33,7 @@ oxcad-model: the types all of them share        oxcad-cli: the `oxcad` command
 This form has a single reading: no choice between the short and the long arc, and a full circle is one arc of 2 pi (its
 start is any point of it). The kernel refuses a gap over 1e-7 mm, an `end` that is not on the arc, and a contour without
 surface. A contour may turn either way. An arc gives one curved face, named `feature.side(segment)` like a flat one, and
-that name survives drilling, fillets and chamfers. The language cannot write arcs yet, and holes only go on flat sides.
+that name survives drilling, fillets and chamfers. Holes only go on flat sides.
 
 ### What the interface reads in `Build`
 
@@ -73,14 +73,14 @@ that name survives drilling, fillets and chamfers. The language cannot write arc
 
 ## Error codes (stable, never reused)
 
-`E01xx` language, `E02xx` values and references, `E03xx` sketch, `E04xx` faces and edges, `E05xx` geometry.
+`E01xx` language, `E02xx` values and references, `E03xx` sketch (`E0304` more than two curves at a corner, `E0305` curves cross or touch, `E0306` arc not round, `E0307` constraints in conflict), `E04xx` faces and edges, `E05xx` geometry.
 
 ## Who owns what
 
 | Agent | Owns |
 |---|---|
 | Geometry | `crates/oxcad-occt/`, and in `crates/oxcad-engine/`: `rebuild.rs`, `names.rs`, `report.rs`, `stl.rs`; `crates/oxcad-lang/src/lower.rs` |
-| Sketch | `crates/oxcad-engine/src/sketch.rs` (to move to a new `crates/oxcad-sketch/`), `crates/oxcad-lang/src/lower_sketch.rs` |
+| Sketch | `crates/oxcad-sketch/`, `crates/oxcad-engine/src/sketch.rs`, `crates/oxcad-lang/src/lower_sketch.rs` |
 | Interface | new `crates/oxcad-ui/` (and `oxcad-render/`), `crates/oxcad-lang/src/edit.rs` |
 
 The orchestrator owns the rest: `tools/vm/`, `crates/oxcad-cli/`, `examples/`, both `lib.rs` of the engine and the
@@ -105,3 +105,11 @@ the change to the orchestrator; it lands first, in its own commit, and the other
 
 `python3 tools/vm/compil.py cargo test --workspace`, on the VM only, one Oxcad build at a time. Give each new worktree
 a name starting with `oxcad` and its own `<name> fond` line in the VM's `/var/mnt/travail/file/priorites`.
+
+## Agreed next (22/12)
+
+1. Geometry: `Profile` accepts inner contours (holes) and several outer contours. The sketch code already finds them and
+   answers `E0103` until then.
+2. Geometry, with the sketch code: `Report` carries the degrees of freedom left and the constraints in excess, lost
+   today at `sketch::profile`.
+3. Interface: `set_value` reaches a dimension written in `constrain`, and the positions after a drag are written back.
