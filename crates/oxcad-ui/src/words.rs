@@ -76,8 +76,11 @@ impl Names {
             if let Some(FeatureKind::Sketch(sketch)) =
                 profile.and_then(|p| part.features.iter().find(|f| f.name == *p)).map(|f| &f.kind)
             {
-                for (i, curve) in sketch.curves.iter().filter(|c| !c.construction).enumerate() {
-                    sides.insert((feature.name.clone(), curve.name.clone()), i + 1);
+                let curves = sketch.curves.iter().filter(|c| !c.construction).map(|c| c.name.clone());
+                let around = ["bottom", "right", "top", "left", "corner1", "corner2", "corner3", "corner4"];
+                let rects = sketch.rects.iter().flat_map(|r| around.map(|side| format!("{}.{side}", r.name)));
+                for (i, curve) in curves.chain(rects).enumerate() {
+                    sides.insert((feature.name.clone(), curve), i + 1);
                 }
             }
         }
@@ -253,7 +256,12 @@ fn comment_after(root: &SyntaxNode, value: &Span) -> Option<String> {
         t if t.kind() == SyntaxKind::Whitespace && !t.text().contains('\n') => after.next()?,
         t => t,
     };
-    let text = comment.text().strip_prefix("//").filter(|_| comment.kind() == SyntaxKind::Comment)?.trim();
+    let text = comment.text().strip_prefix("//").filter(|_| comment.kind() == SyntaxKind::Comment)?;
+    // The explanation after a colon is too long for a label. A comment with a calculation in it is no name.
+    let text = text.split(':').next()?.trim();
+    if text.contains(['_', '+', '*', '=', '`']) {
+        return None;
+    }
     let first = text.chars().next()?;
     Some(first.to_uppercase().chain(text.chars().skip(1)).collect())
 }
@@ -309,6 +317,7 @@ fn reason(lang: Lang, code: &str) -> &'static str {
             "la pièce dont celle-ci reprend des cotes est introuvable ou abîmée.",
             "the part whose dimensions are used here is missing or damaged.",
         ),
+        "E0108" => lang.t("des pièces se servent l'une de l'autre en rond.", "parts use each other in a circle."),
         code if code.starts_with("E01") => lang.t(
             "le fichier de la pièce est abîmé, Oxcad n'arrive pas à le lire.",
             "the file of the part is damaged, Oxcad cannot read it.",
@@ -385,7 +394,7 @@ mod tests {
 
     #[test]
     fn calculations_and_missing_comments() {
-        let text = "part \"x\" { params {\n a = 2 // wall\n b = 3\n c = (a - 1) * -b / (a - (b - 1)) // out\n } }";
+        let text = "part \"x\" { params {\n a = 2 // wall: 2 or more\n b = 3 // to a + root_r\n c = (a - 1) * -b / (a - (b - 1)) // out\n } }";
         let part = oxcad_lang::load(text).unwrap();
         let names = Names::new(text, &part);
         assert_eq!(

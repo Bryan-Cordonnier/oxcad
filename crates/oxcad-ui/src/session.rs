@@ -278,8 +278,12 @@ impl Session {
 
     pub fn value(&self, slot: &Slot) -> Option<f64> {
         // When a parameter is wrong, the plain numbers can still be shown and corrected.
+        self.eval(self.expr(slot)?)
+    }
+
+    pub fn eval(&self, expr: &Expr) -> Option<f64> {
         let values = Values::new(&self.part()?.params).or_else(|_| Values::new(&[])).ok()?;
-        values.eval(self.expr(slot)?).ok()
+        values.eval(expr).ok()
     }
 
     /// The user typed a number.
@@ -332,7 +336,7 @@ impl Session {
 
     pub fn is_number_written_at(&self, span: &Span) -> bool {
         let text = self.document.as_ref().and_then(|d| d.text().get(span.clone()));
-        text.is_some_and(|t| t.starts_with(|c: char| c.is_ascii_digit()))
+        text.is_some_and(|t| t.starts_with(|c: char| c.is_ascii_digit() || c == '-'))
     }
 
     /// The kind of hole may not exist for every screw.

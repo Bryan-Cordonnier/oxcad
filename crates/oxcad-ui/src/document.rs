@@ -1,7 +1,7 @@
 //! The open file: its text, what the text means, undo and redo, and saving. The text is the only truth: every change
 //! goes through [`Document::set`], which replaces one value.
 
-use oxcad_lang::{SyntaxKind, load_with, parse, set_value};
+use oxcad_lang::{SyntaxKind, files_beside, load_with, parse, set_value};
 use oxcad_model::{Diagnostic, Part, Span};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -127,10 +127,9 @@ impl Document {
     }
 }
 
-/// Another part it uses is looked for next to it.
 fn read(path: &Path, text: &str) -> Result<Part, Diagnostic> {
-    let other = |file: &str| fs::read_to_string(path.with_file_name(file)).map_err(|e| e.to_string());
-    load_with(text, &other).map_err(|errors| errors.into_iter().next().expect("a failed load gives a reason"))
+    let part = load_with(text, &files_beside(path));
+    part.map_err(|errors| errors.into_iter().next().expect("a failed load gives a reason"))
 }
 
 /// Writes next to the file then takes its place: a power cut leaves the old file or the new one, never half of it.

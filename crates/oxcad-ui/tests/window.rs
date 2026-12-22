@@ -3,7 +3,7 @@
 use egui::{Key, Modifiers, PointerButton, Pos2, Role, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, Node};
-use oxcad_model::FeatureKind;
+use oxcad_model::{FeatureKind, Part};
 use oxcad_ui::app::App;
 use oxcad_ui::scene::Selection;
 use oxcad_ui::session::Target;
@@ -85,9 +85,14 @@ struct Window {
 
 impl Window {
     fn new(test: &str, text: &str) -> Self {
-        let alone = ONE_WINDOW.lock().unwrap_or_else(PoisonError::into_inner);
         let part = std::env::temp_dir().join(format!("oxcad-window-{test}-{}.part", std::process::id()));
         fs::write(&part, text).unwrap();
+        Self::open(part)
+    }
+
+    /// Closing deletes the file.
+    fn open(part: PathBuf) -> Self {
+        let alone = ONE_WINDOW.lock().unwrap_or_else(PoisonError::into_inner);
         let harness = Harness::builder()
             .with_size(SIZE)
             .with_step_dt(0.02)
@@ -350,72 +355,97 @@ fn a_file_changed_elsewhere_asks() {
     assert_eq!(w.text(), BRACKET.replace("distance: 0.6", "distance: 0.4"));
 }
 
-/// Decision of 21/12: no code, reference or internal name on the screen.
-#[test]
-fn nothing_internal_on_the_screen() {
-    let internal = |word: &str, text: &str| {
-        let part = oxcad_lang::load(text);
-        let mut names: Vec<String> = Vec::new();
-        for p in part.iter() {
-            names.extend(p.params.iter().map(|x| x.name.clone()));
-            for f in &p.features {
-                names.push(f.name.clone());
-                if let FeatureKind::Sketch(s) = &f.kind {
-                    let inside = s.points.iter().map(|x| &x.name).chain(s.curves.iter().map(|x| &x.name));
-                    let inside = inside.chain(s.constraints.iter().map(|x| &x.name));
-                    // One letter is also a French word: "a", "c".
-                    names.extend(inside.filter(|n| n.len() > 1).cloned());
-                }
+/// Decision of 21/12: no code, reference or internal name on the screen. `part` is `None` when it cannot be read.
+fn is_internal(word: &str, part: Option<&Part>) -> bool {
+    let mut names: Vec<String> = Vec::new();
+    if let Some(p) = part {
+        names.extend(p.params.iter().map(|x| x.name.clone()));
+        for f in &p.features {
+            names.push(f.name.clone());
+            if let FeatureKind::Sketch(s) = &f.kind {
+                let inside = s.points.iter().map(|x| &x.name).chain(s.curves.iter().map(|x| &x.name));
+                let inside = inside.chain(s.constraints.iter().map(|x| &x.name)).chain(s.rects.iter().map(|x| &x.name));
+                // One letter is also a French word: "a", "c".
+                names.extend(inside.filter(|n| n.len() > 1).cloned());
             }
         }
-        // Comments are the words of the user, `Profile` or `Width` in them is no leak: compare exact words.
-        let leak = word.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| names.iter().any(|n| n == w));
-        leak || ["_", "`", "E0", "side(", "edge_between", ".part", "{", ";"].iter().any(|c| word.contains(c))
-    };
-    let wrong_radius = BRACKET.replace("inner_r = 6", "inner_r = 60");
-    let wrong_hole = BRACKET.replacen("(0, -8)", "(90, -8)", 1);
-    let wrong_calculation = BRACKET.replace("leg = 50", "leg = 50 / 0");
-    let box_part = include_str!("../../../examples/box.part");
+    }
+    // Plain words of the window ("First wall") or of the comments of the examples, which are also names there.
+    names.retain(|n| !["wall", "axle", "plate"].contains(&n.as_str()));
+    // Comments are the words of the user, `Profile` or `Width` in them is no leak: compare exact words.
+    let leak = word.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| names.iter().any(|n| n == w));
+    leak || ["_", "`", "E0", "side(", "edge_between", ".part", "{", ";", "["].iter().any(|c| word.contains(c))
+}
+
+/// Opens the settings of everything, in both languages.
+fn check_words(w: &mut Window) {
+    let part = w.harness.state().session.part().cloned();
+    let features = part.iter().flat_map(|p| &p.features).map(|f| Target::Feature(f.name.clone()));
+    for target in features.chain([Target::Params]) {
+        for lang in [Lang::Fr, Lang::En] {
+            let app = w.harness.state_mut();
+            app.lang = lang;
+            app.session.edit(target.clone());
+            w.harness.run();
+            let words = w.words();
+            assert!(words.len() > 8, "{words:?}");
+            for word in &words {
+                assert!(!is_internal(word, part.as_ref()), "{:?}, {target:?}, {lang:?}: {word:?}", w.part);
+            }
+        }
+    }
+    // Every face and edge, in words too.
+    let Some(scene) = w.harness.state().session.scene.clone() else { return };
+    for lang in [Lang::Fr, Lang::En] {
+        let faces = scene.face_names.iter().map(|f| scene.names.face(lang, f));
+        let edges = scene.edge_queries.iter().flatten().map(|e| scene.names.edge(lang, e));
+        for word in faces.chain(edges) {
+            assert!(!is_internal(&word, part.as_ref()), "{:?}: {word:?}", w.part);
+        }
+    }
+}
+
+#[test]
+fn nothing_internal_on_the_screen() {
     let cases = [
         BRACKET,
         PLATE,
         SHAPES,
         &PLATE.replace("length(bottom, 40)", "length(bottom, 0)"),
-        &wrong_radius,
-        &wrong_hole,
-        &wrong_calculation,
-        box_part,
+        &BRACKET.replace("inner_r = 6", "inner_r = 60"),
+        &BRACKET.replacen("(0, -8)", "(90, -8)", 1),
+        &BRACKET.replace("leg = 50", "leg = 50 / 0"),
         "part \"P\" { x",
     ];
     for (i, text) in cases.into_iter().enumerate() {
         let mut w = Window::new(&format!("words-{i}"), text);
-        let features = w.harness.state().session.part().map(|p| p.features.clone()).unwrap_or_default();
-        let targets = features.into_iter().map(|f| Target::Feature(f.name)).chain([Target::Params]);
-        for target in targets {
-            for lang in [Lang::Fr, Lang::En] {
-                let app = w.harness.state_mut();
-                app.lang = lang;
-                app.session.edit(target.clone());
-                w.harness.run();
-                let words = w.words();
-                assert!(words.len() > 8, "{words:?}");
-                for word in &words {
-                    assert!(!internal(word, text), "case {i}, {target:?}, {lang:?}: {word:?}");
-                }
-            }
-        }
+        check_words(&mut w);
         w.capture(&format!("1{i}-words"));
     }
-    // Every face and edge, in words too.
-    for text in [BRACKET, SHAPES] {
-        let w = Window::new("faces", text);
-        let scene = w.harness.state().session.scene.clone().unwrap();
-        for lang in [Lang::Fr, Lang::En] {
-            let faces = scene.face_names.iter().map(|f| scene.names.face(lang, f));
-            let edges = scene.edge_queries.iter().flatten().map(|e| scene.names.edge(lang, e));
-            for word in faces.chain(edges) {
-                assert!(!internal(&word, text), "{word:?}");
-            }
+}
+
+#[test]
+fn the_examples_open() {
+    let examples = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples"));
+    let folder = std::env::temp_dir().join(format!("oxcad-examples-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    for (i, name) in ["equerre", "box", "lid", "spool_holder"].into_iter().enumerate() {
+        // The lid reads the box beside it.
+        for file in ["box.part".to_string(), format!("{name}.part")] {
+            fs::copy(examples.join(&file), folder.join(&file)).unwrap();
         }
+        let mut w = Window::open(folder.join(format!("{name}.part")));
+        let session = &w.harness.state().session;
+        assert!(session.is_up_to_date(), "{name}: {:?}", session.build_error);
+        assert_eq!(session.scene.as_ref().unwrap().report.pieces, 1, "{name}");
+        w.capture(&format!("5{i}-{name}"));
+        check_words(&mut w);
+        let last = w.harness.state().session.part().unwrap().features.last().unwrap().name.clone();
+        w.harness.state_mut().lang = Lang::Fr;
+        w.harness.state_mut().session.edit(Target::Feature(last));
+        w.harness.run();
+        w.capture(&format!("5{i}-{name}-settings"));
+        assert_eq!(w.text(), fs::read_to_string(examples.join(format!("{name}.part"))).unwrap());
     }
+    fs::remove_dir_all(&folder).unwrap();
 }

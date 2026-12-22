@@ -99,8 +99,15 @@ fn feature(app: &mut App, ui: &mut egui::Ui, names: &Names, name: &str) {
     let field = |field| Slot::Field(name.to_string(), field);
     match &kind {
         FeatureKind::Sketch(sketch) => {
-            row(ui, lang.t("Plan", "Plane"), &format!("{:?}", sketch.plane));
-            row(ui, lang.t("Traits", "Lines"), &sketch.curves.len().to_string());
+            ui.weak(lang.t("Plan", "Plane"));
+            ui.label(plane(app, names, &sketch.plane));
+            if !sketch.curves.is_empty() {
+                row(ui, lang.t("Traits", "Lines"), &sketch.curves.len().to_string());
+            }
+            for (i, rect) in sketch.rects.iter().enumerate() {
+                let [w, h] = rect.size.each_ref().map(|v| length(app, v));
+                row(ui, &format!("{} {}", lang.t("Rectangle", "Rectangle"), i + 1), &format!("{w} x {h} mm"));
+            }
             let dimensions = sketch.constraints.iter().filter_map(|c| Some((c, dimension(&c.kind)?)));
             for (i, (constraint, (_, fr, en))) in dimensions.enumerate() {
                 let label = format!("{} {} · {}", lang.t("Cote", "Dimension"), i + 1, lang.t(fr, en));
@@ -197,6 +204,13 @@ fn feature(app: &mut App, ui: &mut egui::Ui, names: &Names, name: &str) {
                     ui.weak(lang.t("Au centre de chaque forme de", "At the centre of each shape of"));
                     ui.label(names.face(lang, &face.name));
                 }
+                HolePositions::Points(points) if points.iter().flatten().any(|v| is_from_other_part(app, v)) => {
+                    ui.weak(lang.t("Positions reprises d'une autre pièce", "Positions taken from another part"));
+                    for (i, [x, y]) in points.iter().enumerate() {
+                        let at = format!("{} / {} mm", length(app, x), length(app, y));
+                        row(ui, &format!("{} {}", lang.t("Trou", "Hole"), i + 1), &at);
+                    }
+                }
                 HolePositions::Points(points) => {
                     ui.weak(match hole.face.name.role {
                         FaceRole::Side(_) => {
@@ -214,6 +228,27 @@ fn feature(app: &mut App, ui: &mut egui::Ui, names: &Names, name: &str) {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The language gives them as plain numbers, that are not written in this part.
+fn is_from_other_part(app: &App, value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Number(_)) && !app.session.is_number_written_at(&value.span)
+}
+
+fn length(app: &App, value: &Expr) -> String {
+    app.session.eval(value).map_or("?".into(), |v| app.lang.number(v))
+}
+
+fn plane(app: &App, names: &Names, plane: &SketchPlane) -> String {
+    let lang = app.lang;
+    match plane {
+        SketchPlane::Named(plane) => format!("{plane:?}"),
+        SketchPlane::Face(face) => names.face(lang, &face.name),
+        SketchPlane::Offset(from, distance) => {
+            let from = self::plane(app, names, from);
+            format!("{from}, {} {} mm", lang.t("décalé de", "moved by"), length(app, distance))
         }
     }
 }
