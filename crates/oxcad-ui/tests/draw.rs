@@ -99,7 +99,12 @@ fn a_closed_outline_with_its_dimensions() {
     says(&w, "se contredisent");
     w.capture("64-refused");
     w.harness.key_press(Key::Escape);
-    for (typed, reason) in [("0", "0"), ("-4", "0"), ("200000", "100"), ("abc", "pas un nombre")] {
+    for (typed, reason) in [
+        ("0", "0 mm : la cote doit être plus grande que 0."),
+        ("-4", "-4 mm : la cote doit être plus grande que 0."),
+        ("200000", "200000 mm : c'est au plus 100000 mm."),
+        ("abc", "pas un nombre"),
+    ] {
         w.open_number("50");
         w.type_number(typed);
         says(&w, reason);
