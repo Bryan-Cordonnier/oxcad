@@ -140,3 +140,30 @@ fn engine_errors_have_a_position() {
         assert!(error.contains(expected), "missing {expected} in {error}");
     }
 }
+
+/// What the interface needs to draw and pick edges.
+#[test]
+fn edges_can_be_drawn_picked_and_written() {
+    let b = rebuild(BRACKET).unwrap();
+    assert_eq!(b.edges.len(), b.mesh.edge_lines.len());
+    let on_face = |point: u32, face: usize| {
+        (0..b.mesh.triangles.len())
+            .any(|t| b.mesh.triangle_faces[t] as usize == face && b.mesh.triangles[t].contains(&point))
+    };
+    let mut queries = Vec::new();
+    for (edge, line) in b.mesh.edge_lines.iter().enumerate() {
+        assert!(line.len() >= 2);
+        let [f, g] = b.edges[edge];
+        assert!(line.iter().all(|p| on_face(*p, f) && on_face(*p, g)), "edge {edge} is not on its two faces");
+        assert_eq!(b.edge_query(edge).is_none(), f == g, "only seams have no query here");
+        queries.extend(b.edge_query(edge).map(|q| q.to_string()));
+    }
+    // One seam per hole.
+    assert_eq!(b.edges.len() - queries.len(), 4);
+    for expected in ["edge_between(base.side(a), base.side(b))", "edge_between(base.side(c), leg_holes.bore[0])"] {
+        assert_eq!(queries.iter().filter(|q| *q == expected).count(), 1, "{expected} in {queries:#?}");
+    }
+    // The query can be pasted in the text: this edge is picked, then chamfered.
+    let text = BRACKET.replace("base.edges(start) + base.edges(end)", "edge_between(base.side(a), base.side(b))");
+    close(rebuild(&text).unwrap().report.volume, 10_727.83 - 0.18 * 30., 1e-5);
+}

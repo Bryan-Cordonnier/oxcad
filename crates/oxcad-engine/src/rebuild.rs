@@ -1,4 +1,4 @@
-use crate::names::{after, find_edges, find_face};
+use crate::names::{after, edge_query, find_edges, find_face};
 use crate::report::{FeatureReport, Report};
 use crate::sketch;
 use oxcad_model::*;
@@ -15,7 +15,17 @@ pub struct Build {
     pub mesh: Mesh,
     /// Name of each face; `mesh.triangle_faces` holds indices in this list.
     pub face_names: Vec<FaceName>,
+    /// The faces on both sides of each edge, as indices in `face_names`; `mesh.edge_lines` has the same order.
+    /// Twice the same face is a seam: not an edge of the part, not to be drawn.
+    pub edges: Vec<[usize; 2]>,
     pub report: Report,
+}
+
+impl Build {
+    /// What to write in the text to designate an edge. `None` when the text could not find it again without a doubt.
+    pub fn edge_query(&self, edge: usize) -> Option<EdgeQueryKind> {
+        edge_query(&self.face_names, &self.edges, edge)
+    }
 }
 
 struct Extrusion {
@@ -136,7 +146,8 @@ pub fn build(part: &Part) -> Result<Build, Diagnostic> {
         faces: names.len(),
         triangles: mesh.triangles.len(),
     };
-    Ok(Build { shape, mesh, face_names: names, report })
+    let edges = shape.edges().map_err(kernel)?;
+    Ok(Build { shape, mesh, face_names: names, edges, report })
 }
 
 fn need_solid<'a>(solid: &'a mut Option<Solid>, feature: &Feature) -> Result<&'a mut Solid, Diagnostic> {
@@ -189,8 +200,8 @@ fn hole_cylinder(
             .and_then(|e| Some((e, e.profile.segments.iter().find(|s| s.name == *segment)?))),
         _ => None,
     };
-    let Some((extrusion, segment)) = side else {
-        let message = format!("holes on `{}` are not supported yet, only on `name.side(segment)`", face.name);
+    let Some((extrusion, segment)) = side.filter(|(_, s)| s.curve == Curve::Line) else {
+        let message = format!("holes on `{}` are not supported yet, only on a flat `name.side(segment)`", face.name);
         return Err(Diagnostic::new("E0103", message, face.span.clone()));
     };
     let delta = [segment.end[0] - segment.start[0], segment.end[1] - segment.start[1]];

@@ -17,12 +17,15 @@
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
+#include <Geom_Circle.hxx>
+#include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Pln.hxx>
+#include <cmath>
 #include <stdexcept>
 #include <vector>
 
@@ -90,17 +93,28 @@ Output blend(const Shape &in, Builder &op, rust::Slice<const size_t> edges, doub
 
 } // namespace
 
-Output extrude(rust::Slice<const Point> points, const Point &normal, const Point &sweep) {
+Output extrude(rust::Slice<const Segment> segments, const Point &normal, const Point &sweep) {
   std::vector<TopoDS_Vertex> vertices;
-  for (const Point &p : points)
-    vertices.push_back(BRepBuilderAPI_MakeVertex(pnt(p)));
+  for (const Segment &s : segments)
+    vertices.push_back(BRepBuilderAPI_MakeVertex(pnt(s.start)));
   std::vector<TopoDS_Edge> edges;
   BRepBuilderAPI_MakeWire wire;
-  for (size_t i = 0; i < vertices.size(); i++) {
-    edges.push_back(BRepBuilderAPI_MakeEdge(vertices[i], vertices[(i + 1) % vertices.size()]));
+  for (size_t i = 0; i < segments.size(); i++) {
+    const Segment &s = segments[i];
+    const TopoDS_Vertex &from = vertices[i], &to = vertices[(i + 1) % vertices.size()];
+    if (s.sweep == 0) {
+      edges.push_back(BRepBuilderAPI_MakeEdge(from, to));
+    } else {
+      // The circle starts at the start point and turns the way of the arc: its parameter goes from 0 to |sweep|.
+      gp_Vec radius(pnt(s.center), pnt(s.start));
+      gp_Dir axis(vec(normal) * (s.sweep > 0 ? 1. : -1.));
+      Handle(Geom_Curve) circle =
+          new Geom_Circle(gp_Ax2(pnt(s.center), axis, gp_Dir(radius)), radius.Magnitude());
+      edges.push_back(BRepBuilderAPI_MakeEdge(circle, from, to, 0., std::abs(s.sweep)));
+    }
     wire.Add(edges.back());
   }
-  TopoDS_Face face = BRepBuilderAPI_MakeFace(gp_Pln(pnt(points[0]), gp_Dir(vec(normal))), wire.Wire());
+  TopoDS_Face face = BRepBuilderAPI_MakeFace(gp_Pln(pnt(segments[0].start), gp_Dir(vec(normal))), wire.Wire());
   BRepPrimAPI_MakePrism op(face, vec(sweep));
   Result out(op.Shape());
   out.mark(op.FirstShape(), OriginKind::Start, 0);
@@ -172,13 +186,15 @@ std::array<double, 6> bounds(const Shape &in) {
 RawMesh tessellate(const Shape &in, double deflection, double angle) {
   BRepMesh_IncrementalMesh mesher(in.shape, deflection, false, angle, false);
   RawMesh out;
+  std::vector<uint32_t> first_node;
   for (int f = 1; f <= in.faces.Extent(); f++) {
     const TopoDS_Face &face = TopoDS::Face(in.faces(f));
     TopLoc_Location location;
     Handle(Poly_Triangulation) mesh = BRep_Tool::Triangulation(face, location);
     if (mesh.IsNull())
       throw std::runtime_error("a face could not be meshed");
-    uint32_t first = static_cast<uint32_t>(out.positions.size()) - 1;
+    uint32_t first = static_cast<uint32_t>(out.positions.size()) - 1; // OCCT counts nodes from 1
+    first_node.push_back(first);
     for (int n = 1; n <= mesh->NbNodes(); n++) {
       gp_Pnt p = mesh->Node(n).Transformed(location.Transformation());
       out.positions.push_back({{p.X(), p.Y(), p.Z()}});
@@ -190,6 +206,22 @@ RawMesh tessellate(const Shape &in, double deflection, double angle) {
         std::swap(b, c);
       out.triangles.push_back({{first + a, first + b, first + c}, static_cast<uint32_t>(f - 1)});
     }
+  }
+  for (int e = 1; e <= in.edges.Extent(); e++) {
+    const TopoDS_Edge &edge = TopoDS::Edge(in.edges.FindKey(e));
+    Line line;
+    // A degenerated edge (tip of a cone) is a point: nothing to draw.
+    if (!BRep_Tool::Degenerated(edge)) {
+      int f = in.faces.FindIndex(in.edges(e).First());
+      TopLoc_Location location;
+      Handle(Poly_Triangulation) mesh = BRep_Tool::Triangulation(TopoDS::Face(in.faces(f)), location);
+      Handle(Poly_PolygonOnTriangulation) nodes = BRep_Tool::PolygonOnTriangulation(edge, mesh, location);
+      if (nodes.IsNull())
+        throw std::runtime_error("an edge could not be meshed");
+      for (int n = 1; n <= nodes->NbNodes(); n++)
+        line.points.push_back(first_node[f - 1] + nodes->Node(n));
+    }
+    out.edges.push_back(std::move(line));
   }
   return out;
 }

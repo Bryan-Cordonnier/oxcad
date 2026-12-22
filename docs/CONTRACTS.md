@@ -16,10 +16,39 @@ oxcad-model: the types all of them share        oxcad-cli: the `oxcad` command
 | `Values` | The parameters, evaluated. `eval`, `positive` and `point` turn an `Expr` into numbers. |
 | `Part`, `Feature`, `FeatureKind`, `Expr` | What the text means. One `Feature` = one block = one line of the tree. Values stay expressions. |
 | `FaceName` | The only way to designate a face: feature + role. Same type for a query and for a face. Never a number. |
-| `Profile`, `Segment`, `Frame` | Output of the sketch code, input of the kernel. Closed, each segment starts where the previous ends. |
+| `Profile`, `Segment`, `Frame` | Output of the sketch code, input of the kernel. Closed, each segment starts where the previous ends. See below. |
 | `FaceOrigin` | Every kernel operation returns one per output face, in face order. Without it an operation is not accepted. |
-| `Mesh` | Shared vertices, triangles counter-clockwise from outside. `triangle_faces` indexes `Build::face_names`. |
+| `Mesh` | Shared vertices, triangles counter-clockwise from outside. `triangle_faces` indexes `Build::face_names`, `edge_lines` follows `Build::edges`. |
 | `Diagnostic` | Code, English message, byte range, hint. |
+
+### Segments: lines and arcs
+
+`Segment { name, start, end, curve }`, always made with one of the two constructors:
+
+- `Segment::line(name, start, end)`
+- `Segment::arc(name, start, center, sweep)`: turns around `center` from `start`, by `sweep` radians, positive
+  counter-clockwise seen from the tip of the frame normal. `end` is computed.
+
+This form has a single reading: no choice between the short and the long arc, and a full circle is one arc of 2 pi (its
+start is any point of it). The kernel refuses a gap over 1e-7 mm, an `end` that is not on the arc, and a contour without
+surface. A contour may turn either way. An arc gives one curved face, named `feature.side(segment)` like a flat one, and
+that name survives drilling, fillets and chamfers. The language cannot write arcs yet, and holes only go on flat sides.
+
+### What the interface reads in `Build`
+
+| To | Read |
+|---|---|
+| draw the solid | `mesh.positions`, `mesh.triangles` |
+| pick a face | triangle `t` -> `mesh.triangle_faces[t]` = `f` -> `face_names[f]` |
+| draw the edges | `mesh.edge_lines[e]`: line through these `positions`, on the triangles of both faces |
+| pick an edge | nearest line `e` -> `edges[e]` = its two faces |
+| write the choice | `face_names[f].to_string()`; `edge_query(e)` then `to_string()` |
+
+- `edges[e]` with twice the same face is the seam of a cylinder: neither drawn nor picked.
+- `edge_query(e)` is `None` when the text could not find that edge again without a doubt. A face name present twice in
+  `face_names`, or `unnamed`, is in the same case: refuse the choice, say why.
+- Face and edge numbers change at each rebuild: keep names, never numbers.
+- The language reads `start`, `end` and `side(...)`. It answers `E0103` to `bore[...]` and to fillet faces, for now.
 
 ## Entry points
 
@@ -27,7 +56,7 @@ oxcad-model: the types all of them share        oxcad-cli: the `oxcad` command
 - `oxcad_lang::set_value(text, block, name, value)`: replaces one value. The text is the only truth: the interface
   edits text, then reloads and rebuilds. It never edits a `Part`.
 - `oxcad_engine::build(&Part) -> Result<Build, Diagnostic>`: full rebuild, stops at the first error. `Shape` cannot
-  change thread, so run `build` on a worker thread and send `mesh`, `face_names` and `report` back.
+  change thread, so run `build` on a worker thread and send `mesh`, `face_names`, `edges` and `report` back.
 - `oxcad_engine::sketch::profile` (internal): the only door between sketch code and the engine.
 - `oxcad_occt`: `extrude`, `Shape::{fillet, chamfer, drill, edges, volume, bounds, tessellate}`.
 
@@ -67,8 +96,7 @@ the change to the orchestrator; it lands first, in its own commit, and the other
 
 - **Geometry**: not `FaceOrigin` nor `FaceName`, whose meaning is written in saved files. No OpenCascade type outside
   `oxcad-occt`.
-- **Sketch**: not `Profile` nor `Segment` alone. Arcs need a new segment form, which the kernel must accept too: agree
-  with geometry first.
+- **Sketch**: not `Profile`, `Segment` nor `Curve`: the kernel reads them. Another curve needs geometry's agreement.
 - **Interface**: not the engine. No code, reference or internal name shown on screen (decision of 21/12); something
   missing in `Build` is a request, not a workaround.
 

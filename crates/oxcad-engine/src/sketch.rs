@@ -20,7 +20,7 @@ pub(crate) fn profile(sketch: &Sketch, span: &Span, values: &Values) -> Result<P
         if (end[0] - start[0]).hypot(end[1] - start[1]) < MIN_LENGTH {
             return Err(Diagnostic::new("E0302", format!("line `{}` has no length", line.name), line.span.clone()));
         }
-        segments.push(Segment { name: line.name.clone(), start, end });
+        segments.push(Segment::line(&line.name, start, end));
         start = end;
     }
     let profile = Profile { frame: Frame::from(sketch.plane), segments };

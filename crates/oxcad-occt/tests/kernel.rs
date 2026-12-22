@@ -1,12 +1,11 @@
-use oxcad_model::{Cylinder, FaceOrigin, Frame, Plane, Profile, Segment};
+use oxcad_model::{Curve, Cylinder, FaceOrigin, Frame, Plane, Profile, Segment};
 use oxcad_occt::{OpResult, extrude};
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 /// 40 x 30 x 50 box, faces from the segments: 0 is y=0, 1 is x=40, 2 is y=30, 3 is x=0.
 fn cuboid() -> OpResult {
     let corners = [[0., 0.], [40., 0.], [40., 30.], [0., 30.]];
-    let segments =
-        (0..4).map(|i| Segment { name: i.to_string(), start: corners[i], end: corners[(i + 1) % 4] }).collect();
+    let segments = (0..4).map(|i| Segment::line(i.to_string(), corners[i], corners[(i + 1) % 4])).collect();
     extrude(&Profile { frame: Frame::from(Plane::XY), segments }, 0., 50.).unwrap()
 }
 
@@ -47,8 +46,7 @@ fn extrusion_volume_bounds_and_history() {
 #[test]
 fn clockwise_profile_gives_the_same_solid() {
     let corners = [[0., 0.], [0., 30.], [40., 30.], [40., 0.]];
-    let segments =
-        (0..4).map(|i| Segment { name: i.to_string(), start: corners[i], end: corners[(i + 1) % 4] }).collect();
+    let segments = (0..4).map(|i| Segment::line(i.to_string(), corners[i], corners[(i + 1) % 4])).collect();
     let op = extrude(&Profile { frame: Frame::from(Plane::XY), segments }, 0., 50.).unwrap();
     close(op.shape.volume().unwrap(), 60_000.);
     let mesh = op.shape.tessellate(0.1, 0.2).unwrap();
@@ -93,4 +91,89 @@ fn opencascade_failures_are_errors_not_crashes() {
     assert!(op.shape.fillet(&[999], 1.).is_err());
     let nothing_left = Cylinder { base: [20., 15., -10.], direction: [0., 0., 1.], radius: 100., height: 100. };
     assert!(op.shape.drill(&[nothing_left]).is_err());
+}
+
+fn profile(segments: Vec<Segment>) -> Profile {
+    // XZ: its normal is -Y, so a mistake on the direction of arcs would show.
+    Profile { frame: Frame::from(Plane::XZ), segments }
+}
+
+/// The face made from segment `index` is on the cylinder of this radius around (x, z), as high as the extrusion.
+fn assert_round(op: &OpResult, index: usize, [x, z]: [f64; 2], radius: f64, side: impl Fn([f64; 2]) -> bool) {
+    let mesh = op.shape.tessellate(0.05, 0.2).unwrap();
+    assert!(mesh.is_watertight());
+    let f = face(op, FaceOrigin::Segment(index)) as u32;
+    let mut count = 0;
+    for (t, _) in mesh.triangle_faces.iter().enumerate().filter(|(_, face)| **face == f) {
+        for p in mesh.triangles[t].map(|p| mesh.positions[p as usize].map(f64::from)) {
+            assert!(((p[0] - x).hypot(p[2] - z) - radius).abs() < 1e-4 && side([p[0], p[2]]), "{p:?}");
+            count += 1;
+        }
+    }
+    assert!(count > 0);
+}
+
+#[test]
+fn arcs_bulge_out_or_in() {
+    // 40 x 20 plate with a round end, then with a round notch in its top.
+    let round_end = profile(vec![
+        Segment::line("bottom", [0., 0.], [40., 0.]),
+        Segment::arc("nose", [40., 0.], [40., 10.], PI),
+        Segment::line("top", [40., 20.], [0., 20.]),
+        Segment::line("back", [0., 20.], [0., 0.]),
+    ]);
+    let notch = profile(vec![
+        Segment::line("bottom", [0., 0.], [40., 0.]),
+        Segment::line("front", [40., 0.], [40., 20.]),
+        Segment::line("top_right", [40., 20.], [30., 20.]),
+        Segment::arc("notch", [30., 20.], [20., 20.], -PI),
+        Segment::line("top_left", [10., 20.], [0., 20.]),
+        Segment::line("back", [0., 20.], [0., 0.]),
+    ]);
+    for (profile, area) in [(&round_end, 800. + 50. * PI), (&notch, 800. - 50. * PI)] {
+        close(profile.signed_area(), area);
+        let op = extrude(profile, -5., 5.).unwrap();
+        close(op.shape.volume().unwrap(), area * 10.);
+        assert_eq!(op.history.len(), profile.segments.len() + 2);
+        for i in 0..profile.segments.len() {
+            face(&op, FaceOrigin::Segment(i));
+        }
+    }
+    assert_round(&extrude(&round_end, -5., 5.).unwrap(), 1, [40., 10.], 10., |p| p[0] > 40. - 1e-4);
+    assert_round(&extrude(&notch, -5., 5.).unwrap(), 3, [20., 20.], 10., |p| p[1] < 20. + 1e-4);
+}
+
+#[test]
+fn full_circle_is_one_segment_and_one_side_face() {
+    for sweep in [TAU, -TAU] {
+        let disc = profile(vec![Segment::arc("rim", [13., 4.], [3., 4.], sweep)]);
+        close(disc.signed_area() * sweep.signum(), 100. * PI);
+        let op = extrude(&disc, 0., 10.).unwrap();
+        close(op.shape.volume().unwrap(), 1000. * PI);
+        assert_eq!(op.history.len(), 3);
+        face(&op, FaceOrigin::Start);
+        face(&op, FaceOrigin::End);
+        assert_round(&op, 0, [3., 4.], 10., |_| true);
+    }
+}
+
+#[test]
+fn inconsistent_profiles_are_refused() {
+    let half = || Segment::arc("arc", [10., 0.], [0., 0.], PI);
+    let flat = || Segment::line("flat", [-10., 0.], [10., 0.]);
+    assert!(extrude(&profile(vec![half(), flat()]), 0., 1.).is_ok());
+    let with = |curve| Segment { curve, ..half() };
+    for (segments, expected) in [
+        (vec![], "encloses no surface"),
+        (vec![half()], "does not end where the next one starts"),
+        (vec![with(Curve::Arc { center: [0., 1.], sweep: PI }), flat()], "does not end on its arc"),
+        (vec![with(Curve::Arc { center: [0., 0.], sweep: 0. }), flat()], "is not an arc"),
+        (vec![with(Curve::Arc { center: [0., 0.], sweep: 3. * PI }), flat()], "is not an arc"),
+        (vec![with(Curve::Arc { center: [0., 0.], sweep: f64::NAN }), flat()], "is not an arc"),
+        (vec![with(Curve::Arc { center: [10., 0.], sweep: PI }), flat()], "is not an arc"),
+        (vec![with(Curve::Line), flat()], "encloses no surface"),
+    ] {
+        let error = extrude(&profile(segments), 0., 1.).err().expect(expected);
+        assert!(error.0.contains(expected), "{error} instead of {expected}");
+    }
 }

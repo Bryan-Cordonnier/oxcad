@@ -141,22 +141,37 @@ pub enum FaceRole {
     Side(String),
     /// Wall of the hole at this index (from 0) in the `at` list.
     Bore(usize),
-    /// Fillet or chamfer face that replaced the edge between two faces.
+    /// Fillet or chamfer face that replaced the edge between two faces, in alphabetical order.
     Blend(Box<FaceName>, Box<FaceName>),
     /// The kernel gave no origin: cannot be referenced from the text.
     Unnamed,
 }
 
+/// As written in the text, for the names the language can read.
 impl fmt::Display for FaceName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.", self.feature)?;
-        match &self.role {
+        write!(f, "{}.{}", self.feature, self.role)
+    }
+}
+
+impl fmt::Display for FaceRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
             FaceRole::Start => write!(f, "start"),
             FaceRole::End => write!(f, "end"),
             FaceRole::Side(segment) => write!(f, "side({segment})"),
             FaceRole::Bore(index) => write!(f, "bore[{index}]"),
             FaceRole::Blend(a, b) => write!(f, "face(edge_between({a}, {b}))"),
             FaceRole::Unnamed => write!(f, "unnamed"),
+        }
+    }
+}
+
+impl fmt::Display for EdgeQueryKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EdgeQueryKind::Between(a, b) => write!(f, "edge_between({a}, {b})"),
+            EdgeQueryKind::AllOf(face) => write!(f, "{}.edges({})", face.feature, face.role),
         }
     }
 }

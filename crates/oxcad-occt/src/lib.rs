@@ -4,13 +4,21 @@
 //! valid for the shape they come from.
 
 use cxx::UniquePtr;
-use oxcad_model::{Cylinder, FaceOrigin, KernelError, Mesh, Point3, Profile};
+use oxcad_model::{Curve, Cylinder, FaceOrigin, KernelError, Mesh, Point3, Profile, Segment};
 use std::collections::HashMap;
+use std::f64::consts::TAU;
 
 #[cxx::bridge(namespace = "oxcad")]
 mod ffi {
     struct Point {
         xyz: [f64; 3],
+    }
+    struct Segment {
+        start: Point,
+        /// Of an arc; ignored for a line.
+        center: Point,
+        /// 0 for a line.
+        sweep: f64,
     }
     struct Tool {
         base: Point,
@@ -42,15 +50,19 @@ mod ffi {
         points: [u32; 3],
         face: u32,
     }
+    struct Line {
+        points: Vec<u32>,
+    }
     struct RawMesh {
         positions: Vec<Point>,
         triangles: Vec<Triangle>,
+        edges: Vec<Line>,
     }
 
     unsafe extern "C++" {
         include!("oxcad-occt/cpp/facade.h");
         type Shape;
-        fn extrude(points: &[Point], normal: &Point, sweep: &Point) -> Result<Output>;
+        fn extrude(segments: &[Segment], normal: &Point, sweep: &Point) -> Result<Output>;
         fn fillet(shape: &Shape, edges: &[usize], radius: f64) -> Result<Output>;
         fn chamfer(shape: &Shape, edges: &[usize], distance: f64) -> Result<Output>;
         fn drill(shape: &Shape, tools: &[Tool]) -> Result<Output>;
@@ -92,19 +104,55 @@ fn finish(output: Result<ffi::Output, cxx::Exception>) -> Result<OpResult, Kerne
     Ok(OpResult { shape: Shape(output.shape), history })
 }
 
+/// Largest gap between points that should be the same (mm); OpenCascade uses the same value.
+const TOLERANCE: f64 = 1e-7;
+
+fn check(profile: &Profile) -> Result<(), KernelError> {
+    let error = |s: &Segment, what: &str| Err(KernelError(format!("segment `{}` {what}", s.name)));
+    let same = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < TOLERANCE;
+    for (i, s) in profile.segments.iter().enumerate() {
+        if !same(s.end, profile.segments[(i + 1) % profile.segments.len()].start) {
+            return error(s, "does not end where the next one starts");
+        }
+        match s.curve {
+            Curve::Line if same(s.start, s.end) => return error(s, "has no length"),
+            Curve::Line => {}
+            Curve::Arc { center, sweep } => {
+                // Written so that NaN is refused; the margin accepts a full circle computed with rounding.
+                if !(sweep.abs() > 0. && sweep.abs() < TAU + 1e-9) || same(s.start, center) {
+                    return error(s, "is not an arc");
+                }
+                if !same(s.end, Segment::arc("", s.start, center, sweep).end) {
+                    return error(s, "does not end on its arc");
+                }
+            }
+        }
+    }
+    // An empty profile has no area either.
+    if profile.signed_area().abs() < TOLERANCE {
+        return Err(KernelError("the profile encloses no surface".into()));
+    }
+    Ok(())
+}
+
 /// Extrudes a closed profile along its frame normal, from height `from` to height `to` (`from < to`).
 pub fn extrude(profile: &Profile, from: f64, to: f64) -> Result<OpResult, KernelError> {
-    if profile.segments.len() < 3 {
-        return Err(KernelError("a profile needs at least 3 segments".into()));
-    }
-    let points: Vec<_> = profile
+    check(profile)?;
+    let point = |[x, y]: [f64; 2]| ffi::Point { xyz: profile.frame.point(x, y, from) };
+    let segments: Vec<_> = profile
         .segments
         .iter()
-        .map(|s| ffi::Point { xyz: profile.frame.point(s.start[0], s.start[1], from) })
+        .map(|s| {
+            let (center, sweep) = match s.curve {
+                Curve::Line => (s.start, 0.),
+                Curve::Arc { center, sweep } => (center, sweep.clamp(-TAU, TAU)),
+            };
+            ffi::Segment { start: point(s.start), center: point(center), sweep }
+        })
         .collect();
     let normal = profile.frame.normal;
     let sweep = normal.map(|c| c * (to - from));
-    finish(ffi::extrude(&points, &ffi::Point { xyz: normal }, &ffi::Point { xyz: sweep }))
+    finish(ffi::extrude(&segments, &ffi::Point { xyz: normal }, &ffi::Point { xyz: sweep }))
 }
 
 impl Shape {
@@ -170,6 +218,8 @@ impl Shape {
                 mesh.triangle_faces.push(t.face);
             }
         }
+        mesh.edge_lines =
+            raw.edges.iter().map(|line| line.points.iter().map(|i| merged[*i as usize]).collect()).collect();
         Ok(mesh)
     }
 }

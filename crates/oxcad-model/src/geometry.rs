@@ -40,24 +40,65 @@ impl Frame {
     }
 }
 
-/// Closed contour: each segment starts where the previous one ends.
+/// Closed contour: each segment ends where the next one starts, the last one where the first starts. A full circle is
+/// a single arc.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Profile {
     pub frame: Frame,
     pub segments: Vec<Segment>,
 }
 
+/// Build it with [`Segment::line`] or [`Segment::arc`], so that `end` always agrees with `curve`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Segment {
+    /// Names the face that an extrusion makes from this segment.
     pub name: String,
     pub start: Point2,
     pub end: Point2,
+    pub curve: Curve,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Curve {
+    Line,
+    /// Turns around `center` by `sweep` radians from the start: positive is counter-clockwise seen from the tip of the
+    /// frame normal, 2 pi either way is a full circle.
+    Arc {
+        center: Point2,
+        sweep: f64,
+    },
+}
+
+impl Segment {
+    pub fn line(name: impl Into<String>, start: Point2, end: Point2) -> Self {
+        Self { name: name.into(), start, end, curve: Curve::Line }
+    }
+
+    pub fn arc(name: impl Into<String>, start: Point2, center: Point2, sweep: f64) -> Self {
+        let (sin, cos) = sweep.sin_cos();
+        let [x, y] = [start[0] - center[0], start[1] - center[1]];
+        let end = [center[0] + x * cos - y * sin, center[1] + x * sin + y * cos];
+        Self { name: name.into(), start, end, curve: Curve::Arc { center, sweep } }
+    }
 }
 
 impl Profile {
     /// Positive when the contour turns counter-clockwise around the frame normal.
     pub fn signed_area(&self) -> f64 {
-        self.segments.iter().map(|s| s.start[0] * s.end[1] - s.end[0] * s.start[1]).sum::<f64>() / 2.
+        self.segments
+            .iter()
+            .map(|s| {
+                let chord = s.start[0] * s.end[1] - s.end[0] * s.start[1];
+                let bulge = match s.curve {
+                    Curve::Line => 0.,
+                    Curve::Arc { center, sweep } => {
+                        let [x, y] = [s.start[0] - center[0], s.start[1] - center[1]];
+                        (x * x + y * y) * (sweep - sweep.sin())
+                    }
+                };
+                (chord + bulge) / 2.
+            })
+            .sum()
     }
 }
 
@@ -107,6 +148,8 @@ pub struct Mesh {
     pub triangles: Vec<[u32; 3]>,
     /// For each triangle, the index of its face: this is how a click finds a face.
     pub triangle_faces: Vec<u32>,
+    /// For each edge of the shape, in edge order, the line to draw: indices in `positions`.
+    pub edge_lines: Vec<Vec<u32>>,
 }
 
 impl Mesh {
@@ -147,7 +190,7 @@ mod tests {
         let mut mesh = Mesh {
             positions: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
             triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
-            triangle_faces: vec![0, 1, 2, 3],
+            ..Mesh::default()
         };
         assert!(mesh.is_watertight());
         assert!((mesh.volume() - 1. / 6.).abs() < 1e-9);
