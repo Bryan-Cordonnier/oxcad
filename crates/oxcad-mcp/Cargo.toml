@@ -1,0 +1,11 @@
+[package]
+name = "oxcad-mcp"
+description = "Local MCP server: an AI agent reads and writes the parts of one folder, and gets reports in text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json = "1"
+oxcad-cli = { path = "../oxcad-cli" }
+oxcad-lang.workspace = true
