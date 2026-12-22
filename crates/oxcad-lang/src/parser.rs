@@ -174,6 +174,11 @@ impl Parser<'_> {
                     self.expect(RBrace, "`}`");
                     return self.wrap(start, Block);
                 }
+                Some(Equals) => {
+                    self.push();
+                    self.value();
+                    return self.wrap(start, Assign);
+                }
                 _ => return self.wrap(start, Statement),
             }
         }
@@ -245,6 +250,11 @@ impl Parser<'_> {
                     self.push();
                     self.items(RParen, "`)`");
                     self.wrap(start, Call);
+                }
+                Some(LBracket) => {
+                    self.push();
+                    self.items(RBracket, "`]`");
+                    self.wrap(start, Index);
                 }
                 _ => return,
             }

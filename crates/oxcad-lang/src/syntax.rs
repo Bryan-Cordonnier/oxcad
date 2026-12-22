@@ -25,7 +25,7 @@ syntax_kinds! {
     Statement,
     /// `name: value`
     Field,
-    /// `name = value`
+    /// `name = value`, or `word name = value`
     Assign,
     /// `name`
     Name,
@@ -38,6 +38,8 @@ syntax_kinds! {
     Member,
     /// `f(a, b)`
     Call,
+    /// `a[0]`
+    Index,
     /// `(a, b)`, or a parenthesised value
     Tuple,
     /// `[a, b]`
@@ -79,6 +81,12 @@ pub(crate) fn span(range: TextRange) -> oxcad_model::Span {
 /// Significant tokens directly under a node.
 pub(crate) fn tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
     node.children_with_tokens().filter_map(|e| e.into_token()).filter(|t| !t.kind().is_trivia())
+}
+
+/// Text of a node without its spaces and comments: `r . bottom` is the name `r.bottom`.
+pub(crate) fn compact(node: &SyntaxNode) -> String {
+    let tokens = node.descendants_with_tokens().filter_map(|e| e.into_token()).filter(|t| !t.kind().is_trivia());
+    tokens.map(|t| t.text().to_string()).collect()
 }
 
 /// The tokens put end to end are the text.
