@@ -679,7 +679,8 @@ impl Bodies<'_> {
 
     /// See [`Build::hole_frames`].
     fn hole_frames(&self) -> Result<Vec<Option<Frame>>, KernelError> {
-        let faces = self.list.iter().flat_map(|b| b.solid.names.iter().enumerate().map(|(i, n)| (&b.solid.shape, i, n)));
+        let faces =
+            self.list.iter().flat_map(|b| b.solid.names.iter().enumerate().map(|(i, n)| (&b.solid.shape, i, n)));
         faces
             .map(|(shape, face, name)| {
                 Ok(shape.plane(face)?.map(|[on_face, normal]| {
