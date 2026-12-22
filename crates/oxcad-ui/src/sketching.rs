@@ -6,7 +6,7 @@
 
 use crate::app::App;
 use crate::camera::Camera;
-use crate::session::{Session, Slot};
+use crate::session::{Refusal, Session, Slot};
 use crate::words::{self, Lang, dimension, typed_number};
 use oxcad_lang::{add_to_sketch, fresh_name, remove, set_value};
 use oxcad_model::*;
@@ -168,12 +168,13 @@ pub enum Note {
     /// This relation is not for these curves.
     WrongCurves,
     NotANumber,
-    Refused(Diagnostic),
+    Refused(Refusal),
 }
 
 impl From<Diagnostic> for Note {
     fn from(error: Diagnostic) -> Self {
-        Note::Refused(error)
+        // [`written`] adds the text.
+        Note::Refused((String::new(), error))
     }
 }
 
@@ -1025,15 +1026,15 @@ fn note(app: &mut App, note: Note) {
 /// What the last action has to tell.
 pub fn note_words(app: &App) -> Option<String> {
     let lang = app.lang;
-    let refused = |error: &Diagnostic| {
-        let (text, part) = app.session.shown()?;
-        Some(words::error(lang, text, part.ok(), error))
+    let refused = |(text, error): &Refusal| {
+        let part = app.session.document.as_ref()?.read(text);
+        Some(words::error(lang, text, part.as_ref().ok(), error))
     };
-    if let Some(error) = &app.session.refused {
-        return refused(error);
+    if let Some(refusal) = &app.session.refused {
+        return refused(refusal);
     }
     let text = match app.sketching.as_ref()?.note.as_ref()? {
-        Note::Refused(error) => return refused(error),
+        Note::Refused(refusal) => return refused(refusal),
         Note::Fixed => lang.t(
             "Ce point a une position exacte : la souris ne le déplace pas.",
             "This point has an exact position: the mouse does not move it.",
@@ -1095,13 +1096,19 @@ fn written<T>(
     let document = session.document.as_ref().expect("a sketch is drawn in a part");
     let read = |text: &str| document.read(text);
     let mut draft = Draft::new(document.text(), sketch, &read);
-    draft.settle(drawing, &drawing.sketch)?;
-    let value = change(&mut draft, drawing)?;
-    // A drawing that was already in conflict has to be mended step by step.
-    if drawing.conflict.is_none() {
-        draft.checked()?;
+    let result = draft.settle(drawing, &drawing.sketch).map_err(Note::from).and_then(|()| {
+        let value = change(&mut draft, drawing)?;
+        // A drawing that was already in conflict has to be mended step by step.
+        if drawing.conflict.is_none() {
+            draft.checked()?;
+        }
+        Ok(value)
+    });
+    match result {
+        Ok(value) => Ok((draft.text, value)),
+        Err(Note::Refused((_, error))) => Err(Note::Refused((draft.text, error))),
+        Err(note) => Err(note),
     }
-    Ok((draft.text, value))
 }
 
 /// Writes a constraint that the user asked for. Says whether it is in the part.

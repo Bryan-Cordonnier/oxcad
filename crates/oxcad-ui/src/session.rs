@@ -53,6 +53,9 @@ pub enum Target {
     Feature(String),
 }
 
+/// A text that cannot be the part, and why: the reason is about a value written in that text.
+pub type Refusal = (String, Diagnostic);
+
 pub struct Editing {
     pub target: Target,
     /// Where ✖ goes back to.
@@ -69,8 +72,8 @@ pub struct Session {
     pub selection: Option<Selection>,
     pub editing: Option<Editing>,
     question: Option<Question>,
-    /// Why the last number typed in a sketch was refused. The part did not change.
-    pub refused: Option<Diagnostic>,
+    /// The last number typed in a sketch was refused: the text with it, and why. The part did not change.
+    pub refused: Option<Refusal>,
     /// A text shown but not in the part yet, while a new function is set up.
     tried: Option<(String, Result<Part, Diagnostic>)>,
     /// The view stops after this function: what comes later is not rebuilt.
@@ -419,7 +422,7 @@ impl Session {
         if let Some(sketch) = sketch {
             match self.checked(slot, &value, sketch) {
                 Ok(text) => self.finish(Ok(self.document.as_mut().is_some_and(|d| d.replace(text)))),
-                Err(error) => self.refused = Some(error),
+                Err(refusal) => self.refused = Some(refusal),
             }
             return;
         }
@@ -435,16 +438,19 @@ impl Session {
     }
 
     /// The text with this number, if the sketch can follow it.
-    fn checked(&self, slot: &Slot, value: &str, sketch: &str) -> Result<String, Diagnostic> {
+    fn checked(&self, slot: &Slot, value: &str, sketch: &str) -> Result<String, Refusal> {
         let document = self.document.as_ref().expect("the slot was read in it");
         let text = match slot {
             Slot::Param(name) => document.with("params", name, value),
             Slot::Dimension(sketch, name) => document.with(sketch, name, value),
             Slot::Shape(sketch, name, field) => document.with(&format!("{sketch}.{name}"), field, value),
             Slot::Field(..) | Slot::HoleAt(..) => unreachable!("not in a sketch"),
-        }?;
-        check(&document.read(&text)?, sketch)?;
-        Ok(text)
+        }
+        .map_err(|error| (document.text().to_string(), error))?;
+        match document.read(&text).and_then(|part| check(&part, sketch)) {
+            Ok(()) => Ok(text),
+            Err(error) => Err((text, error)),
+        }
     }
 
     /// What the last rebuild says of a sketch, when it is about the current text.
