@@ -118,6 +118,7 @@ fn radius_too_large_is_a_clear_error() {
     let error = fails(&text);
     assert!(error.starts_with("error E0505 at equerre.part:35:17: a radius of 60 mm does not fit"), "{error}");
     assert!(error.contains("hint: the largest radius that fits is about 45.99 mm"), "{error}");
+    assert_eq!(build(&load(&text).unwrap()).err().unwrap().limit, Some(45.99));
 }
 
 #[test]
