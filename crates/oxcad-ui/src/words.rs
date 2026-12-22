@@ -280,13 +280,7 @@ pub fn block_at(text: &str, at: usize) -> Option<String> {
 
 /// Why a text could not be read or rebuilt. `part` is what this text means, when it could be read.
 pub fn error(lang: Lang, text: &str, part: Option<&Part>, error: &Diagnostic) -> String {
-    let what = match (error.code, blend_size(part, error)) {
-        ("E0505", Some(size)) => match lang {
-            Lang::Fr => format!("{} mm, c'est trop grand pour ces arêtes. Essayez plus petit.", lang.number(size)),
-            Lang::En => format!("{} mm is too large for these edges. Try a smaller value.", lang.number(size)),
-        },
-        _ => reason(lang, error.code).to_string(),
-    };
+    let what = dimension_error(lang, text, part, error).unwrap_or_else(|| reason(lang, error.code).to_string());
     let colon = lang.t(" : ", ": ");
     let block = block_at(text, error.span.start);
     match (part, block.as_deref()) {
@@ -296,18 +290,143 @@ pub fn error(lang: Lang, text: &str, part: Option<&Part>, error: &Diagnostic) ->
     }
 }
 
-fn blend_size(part: Option<&Part>, error: &Diagnostic) -> Option<f64> {
-    let part = part?;
-    let size = part.features.iter().find_map(|f| match &f.kind {
-        FeatureKind::Fillet { radius: size, .. } | FeatureKind::Chamfer { distance: size, .. } => {
-            (size.span == error.span).then_some(size)
-        }
-        _ => None,
-    })?;
-    Values::new(&part.params).ok()?.eval(size).ok()
+/// What was typed in a field that wants a number.
+pub fn not_a_number(lang: Lang, typed: &str) -> String {
+    match (typed.trim(), lang) {
+        ("", Lang::Fr) => "Il faut un nombre.".into(),
+        ("", Lang::En) => "A number is needed.".into(),
+        (typed, Lang::Fr) => format!("« {typed} » n'est pas un nombre."),
+        (typed, Lang::En) => format!("“{typed}” is not a number."),
+    }
 }
 
-fn reason(lang: Lang, code: &str) -> &'static str {
+/// What a value of the part measures.
+enum Measure {
+    Length,
+    Angle,
+    /// Corner radius of a rectangle: at most half of its smaller side.
+    Corner(f64),
+}
+
+/// The wrong dimension, its value and what is accepted.
+fn dimension_error(lang: Lang, text: &str, part: Option<&Part>, error: &Diagnostic) -> Option<String> {
+    if !["E0203", "E0505", "E0506"].contains(&error.code) {
+        return None;
+    }
+    let part = part?;
+    let values = Values::new(&part.params).ok()?;
+    let (expr, measure) = written_at(part, &values, &error.span)?;
+    let value = values.eval(expr).ok()?;
+    let unit = if matches!(measure, Measure::Angle) { "°" } else { " mm" };
+    let shown = |v: f64| format!("{}{unit}", lang.number(v));
+    let given = shown(value);
+    let given = match &expr.kind {
+        ExprKind::Param(name) => {
+            let name = Names::new(text, part).param(lang, name);
+            format!("{given} (« {name} »)")
+        }
+        _ => given,
+    };
+    let limit = error.limit;
+    Some(match (error.code, measure) {
+        ("E0505", _) => {
+            let largest = shown(limit?);
+            match lang {
+                Lang::Fr => format!("{given}, c'est trop grand pour ces arêtes : au plus {largest}."),
+                Lang::En => format!("{given} is too large for these edges: at most {largest}."),
+            }
+        }
+        ("E0506", _) => {
+            let largest = shown(limit?);
+            match lang {
+                Lang::Fr => format!("{given} d'épaisseur, c'est trop : au plus {largest}."),
+                Lang::En => format!("a thickness of {given} is too much: at most {largest}."),
+            }
+        }
+        (_, Measure::Corner(most)) => {
+            let most = shown(most);
+            match lang {
+                Lang::Fr => format!("{given} : le rayon des coins va de 0 à {most}, la moitié du petit côté."),
+                Lang::En => format!("{given}: the corner radius goes from 0 to {most}, half of the smaller side."),
+            }
+        }
+        (_, measure) => match limit.filter(|l| value.abs() >= *l) {
+            // An angle of a sketch stops before the half turn, a revolution may make the full one.
+            Some(limit) if matches!(measure, Measure::Angle) && limit < 360. => match lang {
+                Lang::Fr => format!("{given} : l'angle doit rester plus petit que {}.", shown(limit)),
+                Lang::En => format!("{given}: the angle must stay smaller than {}.", shown(limit)),
+            },
+            Some(limit) => match lang {
+                Lang::Fr => format!("{given} : c'est au plus {}.", shown(limit)),
+                Lang::En => format!("{given}: it is at most {}.", shown(limit)),
+            },
+            None => match lang {
+                Lang::Fr => format!("{given} : la cote doit être plus grande que 0."),
+                Lang::En => format!("{given}: the dimension must be greater than 0."),
+            },
+        },
+    })
+}
+
+/// The value written where the error is.
+fn written_at<'a>(part: &'a Part, values: &Values, span: &Span) -> Option<(&'a Expr, Measure)> {
+    let mut all: Vec<(&Expr, Measure)> = Vec::new();
+    for feature in &part.features {
+        match &feature.kind {
+            FeatureKind::Sketch(sketch) => {
+                let mut plane = &sketch.plane;
+                while let SketchPlane::Offset(from, distance) = plane {
+                    all.push((distance, Measure::Length));
+                    plane = from;
+                }
+                all.extend(sketch.points.iter().flat_map(|p| &p.at).map(|v| (v, Measure::Length)));
+                for curve in &sketch.curves {
+                    if let SketchCurveKind::Circle { radius, fixed, .. } = &curve.kind {
+                        // The language reads `diameter: d` as the radius `d / 2`: the number written is the diameter.
+                        let radius = match &radius.kind {
+                            ExprKind::Binary(_, diameter, _) if *fixed => &**diameter,
+                            _ => radius,
+                        };
+                        // A circle without size is reported on its whole statement.
+                        if curve.span == *span {
+                            return Some((radius, Measure::Length));
+                        }
+                        all.push((radius, Measure::Length));
+                    }
+                }
+                for rect in &sketch.rects {
+                    all.extend(rect.center.iter().chain(&rect.size).map(|v| (v, Measure::Length)));
+                    if let Some(radius) = &rect.corner_radius {
+                        let [w, h] = rect.size.each_ref().map(|v| values.eval(v).unwrap_or(0.));
+                        all.push((radius, Measure::Corner(w.min(h) / 2.)));
+                    }
+                }
+                for constraint in &sketch.constraints {
+                    if let Some((value, ..)) = dimension(&constraint.kind) {
+                        let angle = matches!(constraint.kind, ConstraintKind::Angle { .. });
+                        all.push((value, if angle { Measure::Angle } else { Measure::Length }));
+                    }
+                }
+            }
+            FeatureKind::Extrude(Extrude { extent: Extent::Distance(v), .. })
+            | FeatureKind::Cut(Cut { depth: CutDepth::Distance(v), .. })
+            | FeatureKind::Fillet { radius: v, .. }
+            | FeatureKind::Chamfer { distance: v, .. } => all.push((v, Measure::Length)),
+            FeatureKind::Revolve(r) => all.extend(r.angle.as_ref().map(|v| (v, Measure::Angle))),
+            FeatureKind::Shell(shell) => all.push((&shell.thickness, Measure::Length)),
+            FeatureKind::Hole(hole) => {
+                all.extend(hole.depth.as_ref().map(|v| (v, Measure::Length)));
+                if let HolePositions::Points(at) = &hole.at {
+                    all.extend(at.iter().flatten().map(|v| (v, Measure::Length)));
+                }
+            }
+            _ => {}
+        }
+    }
+    all.into_iter().find(|(e, _)| e.span == *span)
+}
+
+pub(crate) fn reason(lang: Lang, code: &str) -> &'static str {
     match code {
         "E0103" => lang.t(
             "cette pièce utilise une possibilité qu'Oxcad ne sait pas encore faire.",
@@ -408,9 +527,56 @@ mod tests {
         let text = BRACKET.replace("radius: inner_r + t", "radius: 60");
         let part = oxcad_lang::load(&text).unwrap();
         let wrong = oxcad_engine::build(&part).err().unwrap();
+        let said = error(Lang::Fr, &text, Some(&part), &wrong);
+        assert!(said.starts_with("Congé 2 : 60 mm, c'est trop grand pour ces arêtes : au plus "), "{said}");
+    }
+
+    /// What is said of a part that does not rebuild.
+    fn said(lang: Lang, text: &str) -> String {
+        let part = oxcad_lang::load(text).unwrap();
+        let wrong = oxcad_engine::build(&part).err().unwrap();
+        error(lang, text, Some(&part), &wrong)
+    }
+
+    #[test]
+    fn a_wrong_dimension_says_why_and_what_is_accepted() {
+        let block = |size: &str, radius: &str, distance: &str| {
+            format!(
+                "part \"P\" {{\n params {{ t = {distance} // Épaisseur\n }}\n sketch s {{ plane: XY\n \
+                 rect r {{ center: (0, 0), size: {size}, corner_radius: {radius} }} }}\n \
+                 extrude e {{ profile: s, distance: t }}\n}}\n"
+            )
+        };
+        let length = |value: &str| block("(20, 10)", "0", "5").replace("distance: t", &format!("distance: {value}"));
+        assert_eq!(said(Lang::Fr, &length("0")), "Extrusion 1 : 0 mm : la cote doit être plus grande que 0.");
+        assert_eq!(said(Lang::En, &length("-3")), "Extrusion 1: -3 mm: the dimension must be greater than 0.");
+        assert_eq!(said(Lang::Fr, &length("200000")), "Extrusion 1 : 200000 mm : c'est au plus 100000 mm.");
         assert_eq!(
-            error(Lang::Fr, &text, Some(&part), &wrong),
-            "Congé 2 : 60 mm, c'est trop grand pour ces arêtes. Essayez plus petit."
+            said(Lang::Fr, &block("(20, 10)", "0", "-2")),
+            "Extrusion 1 : -2 mm (« Épaisseur ») : la cote doit être plus grande que 0."
         );
+        for radius in ["8", "-1"] {
+            let wrong = said(Lang::Fr, &block("(20, 10)", radius, "5"));
+            let end = format!("{radius} mm : le rayon des coins va de 0 à 5 mm, la moitié du petit côté.");
+            assert!(wrong.ends_with(&end), "{wrong}");
+        }
+        // One parameter for several dimensions: the first one that cannot have it is named.
+        let several = block("(20, t)", "0", "-4");
+        assert!(said(Lang::En, &several).contains("-4 mm (« Épaisseur »)"), "{}", said(Lang::En, &several));
+
+        let corner = |angle: &str| {
+            format!(
+                "part \"P\" {{\n sketch s {{ plane: XY\n point a at (0, 0)\n point b near (10, 0)\n \
+                 point c near (10, 10)\n line x from a to b\n line y from b to c\n line z from c to a\n \
+                 constrain {{ k: angle(x, y, {angle}) }} }}\n extrude e {{ profile: s, distance: 2 }}\n}}\n"
+            )
+        };
+        assert_eq!(said(Lang::Fr, &corner("200")), "Esquisse 1 : 200° : l'angle doit rester plus petit que 180°.");
+        assert_eq!(said(Lang::En, &corner("0")), "Sketch 1: 0°: the dimension must be greater than 0.");
+
+        let fillet = BRACKET.replace("radius: inner_r + t", "radius: -2");
+        assert_eq!(said(Lang::En, &fillet), "Fillet 2: -2 mm: the dimension must be greater than 0.");
+        assert_eq!(not_a_number(Lang::Fr, "12 13"), "« 12 13 » n'est pas un nombre.");
+        assert_eq!(not_a_number(Lang::En, " "), "A number is needed.");
     }
 }

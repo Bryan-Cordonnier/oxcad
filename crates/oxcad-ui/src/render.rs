@@ -37,6 +37,8 @@ struct Picture {
 
 struct PartBuffers {
     scene: Arc<Scene>,
+    /// What these buffers light.
+    selected: Vec<Hit>,
     faces: wgpu::Buffer,
     face_vertices: u32,
     lines: wgpu::Buffer,
@@ -76,12 +78,12 @@ pub fn init(state: &RenderState) {
             cache: None,
         })
     };
-    // Two points or vectors, then the number of the face or edge.
+    // Two points or vectors, the number of the face or edge, then 1 when it is selected.
     let layout = |step_mode| {
         Some(wgpu::VertexBufferLayout {
-            array_stride: 7 * 4,
+            array_stride: 8 * 4,
             step_mode,
-            attributes: &const { wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32] },
+            attributes: &const { wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32, 3 => Float32] },
         })
     };
     let faces = pipeline("face_vertex", "face_color", &[layout(wgpu::VertexStepMode::Vertex)], true);
@@ -113,9 +115,17 @@ pub fn init(state: &RenderState) {
     state.renderer.write().callback_resources.insert(gpu);
 }
 
-/// `picked` is what is under the cursor, then what is selected.
-pub fn paint(ui: &Ui, rect: Rect, scene: Option<Arc<Scene>>, camera: Camera, dark: bool, picked: [Option<Hit>; 2]) {
-    ui.painter().add(Callback::new_paint_callback(rect, Paint { rect, scene, camera, dark, picked }));
+/// `hover` is what is under the cursor, `selected` what is chosen.
+pub fn paint(
+    ui: &Ui,
+    rect: Rect,
+    scene: Option<Arc<Scene>>,
+    camera: Camera,
+    dark: bool,
+    hover: Option<Hit>,
+    selected: Vec<Hit>,
+) {
+    ui.painter().add(Callback::new_paint_callback(rect, Paint { rect, scene, camera, dark, hover, selected }));
 }
 
 struct Paint {
@@ -123,7 +133,8 @@ struct Paint {
     scene: Option<Arc<Scene>>,
     camera: Camera,
     dark: bool,
-    picked: [Option<Hit>; 2],
+    hover: Option<Hit>,
+    selected: Vec<Hit>,
 }
 
 impl CallbackTrait for Paint {
@@ -144,8 +155,10 @@ impl CallbackTrait for Paint {
         }
         match &self.scene {
             None => gpu.part = None,
-            Some(scene) if gpu.part.as_ref().is_none_or(|p| !Arc::ptr_eq(&p.scene, scene)) => {
-                gpu.part = Some(PartBuffers::new(device, scene));
+            Some(scene)
+                if gpu.part.as_ref().is_none_or(|p| !Arc::ptr_eq(&p.scene, scene) || p.selected != self.selected) =>
+            {
+                gpu.part = Some(PartBuffers::new(device, scene, &self.selected));
             }
             Some(_) => {}
         }
@@ -211,7 +224,7 @@ impl Paint {
         let mm = self.camera.scale / pixels_per_point;
         let face = |hit| if let Some(Hit::Face(f)) = hit { f as f32 } else { -1. };
         let edge = |hit| if let Some(Hit::Edge(e)) = hit { e as f32 } else { -1. };
-        let [hover, selected] = self.picked;
+        let hover = self.hover;
         let xyz = |v: [f32; 3], w| [v[0], v[1], v[2], w];
         let (part, line) =
             if self.dark { ([0.68, 0.74, 0.81], [0.06, 0.07, 0.09]) } else { ([0.72, 0.77, 0.83], [0.12, 0.14, 0.18]) };
@@ -225,7 +238,7 @@ impl Paint {
             xyz(line, 1.),
             [0.36, 0.66, 1., 1.],
             [1., 0.58, 0.16, 1.],
-            [face(hover), face(selected), edge(hover), edge(selected)],
+            [face(hover), edge(hover), 0., 0.],
             [0.75 * pixels_per_point, radius * 0.004, 0., 0.],
         ];
         all.into_iter().flatten()
@@ -262,7 +275,7 @@ impl Picture {
 }
 
 impl PartBuffers {
-    fn new(device: &wgpu::Device, scene: &Arc<Scene>) -> Self {
+    fn new(device: &wgpu::Device, scene: &Arc<Scene>, selected: &[Hit]) -> Self {
         let mesh = &scene.mesh;
         // Normals are shared inside a face, for smooth cylinders, but not across its edges.
         let mut normals: HashMap<(u32, u32), [f32; 3]> = HashMap::new();
@@ -282,14 +295,18 @@ impl PartBuffers {
             let length = normal.iter().map(|x| x * x).sum::<f32>().sqrt().max(f32::MIN_POSITIVE);
             *normal = normal.map(|x| x / length);
         }
-        let vertex = |p: [f32; 3], q: [f32; 3], id: usize| p.into_iter().chain(q).chain([id as f32]);
+        let vertex = |p: [f32; 3], q: [f32; 3], id: usize, hit: Hit| {
+            p.into_iter().chain(q).chain([id as f32, f32::from(u8::from(selected.contains(&hit)))])
+        };
         let faces = corners().flat_map(|(t, f)| t.map(|i| (i, *f)));
-        let faces = faces.flat_map(|(i, f)| vertex(mesh.positions[i as usize], normals[&(i, f)], f as usize));
+        let faces = faces
+            .flat_map(|(i, f)| vertex(mesh.positions[i as usize], normals[&(i, f)], f as usize, Hit::Face(f as usize)));
         let segments = mesh.edge_lines.iter().enumerate().filter(|(e, _)| !scene.is_seam(*e));
         let segments = segments.flat_map(|(e, line)| line.windows(2).map(move |s| (e, s[0], s[1])));
-        let lines = segments.flat_map(|(e, a, b)| vertex(mesh.positions[a as usize], mesh.positions[b as usize], e));
+        let lines = segments
+            .flat_map(|(e, a, b)| vertex(mesh.positions[a as usize], mesh.positions[b as usize], e, Hit::Edge(e)));
         let buffer = |contents: Vec<u8>| {
-            let count = (contents.len() / (7 * 4)) as u32;
+            let count = (contents.len() / (8 * 4)) as u32;
             let usage = wgpu::BufferUsages::VERTEX;
             let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("part"),
@@ -299,7 +316,7 @@ impl PartBuffers {
             (buffer, count)
         };
         let ((faces, face_vertices), (lines, line_count)) = (buffer(bytes(faces)), buffer(bytes(lines)));
-        Self { scene: scene.clone(), faces, face_vertices, lines, line_count }
+        Self { scene: scene.clone(), selected: selected.to_vec(), faces, face_vertices, lines, line_count }
     }
 }
 

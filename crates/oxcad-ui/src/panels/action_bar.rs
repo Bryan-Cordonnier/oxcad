@@ -1,9 +1,10 @@
 //! One thing at a time: the tools, or the settings of one function with ✔ and ✖ at the bottom.
 
 use crate::app::{App, ERROR};
+use crate::panels::palette::{self, Command};
 use crate::panels::{creating_bar, sketch_bar};
 use crate::session::{Slot, Target};
-use crate::words::{Lang, Names, dimension, is_from_elsewhere, sketch_state, typed_number};
+use crate::words::{Lang, Names, is_from_elsewhere, not_a_number, typed_number};
 use egui::{self, Align, Button, ComboBox, Grid, Id, Layout, Panel, ScrollArea, TextEdit};
 use oxcad_model::*;
 
@@ -26,14 +27,31 @@ fn tools(app: &mut App, ui: &mut egui::Ui) {
     ui.heading(lang.t("Outils", "Tools"));
     ui.separator();
     ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
-        if app.session.document.is_none()
-            && ui.add_enabled(!app.file_window, Button::new(lang.t("Ouvrir une pièce…", "Open a part…"))).clicked()
-        {
-            app.ask_open(ui.ctx());
+        if ui.add(Button::new(lang.t("Chercher…", "Search…")).shortcut_text("/")).clicked() {
+            app.palette = Some(palette::Palette::default());
         }
-        let can_export = app.session.can_export() && !app.file_window;
-        if ui.add_enabled(can_export, Button::new(lang.t("Exporter en STL…", "Export as STL…"))).clicked() {
-            app.ask_export(ui.ctx());
+        let mut group = "";
+        for entry in palette::commands(app) {
+            // Parts are opened from the menu once there is one, and parameters from the tree.
+            if matches!(entry.command, Command::Params)
+                || app.session.document.is_some() && matches!(entry.command, Command::NewPart | Command::Open)
+            {
+                continue;
+            }
+            if entry.group != group {
+                group = entry.group;
+                ui.add_space(6.);
+                ui.weak(group);
+            }
+            let button = ui.add_enabled(entry.blocked.is_none(), Button::new(entry.label));
+            let button = button.on_hover_text(entry.hint);
+            let button = match entry.blocked {
+                Some(why) => button.on_disabled_hover_text(why),
+                None => button,
+            };
+            if button.clicked() {
+                palette::run(app, ui.ctx(), entry.command);
+            }
         }
     });
 }
@@ -105,26 +123,8 @@ fn feature(app: &mut App, ui: &mut egui::Ui, names: &Names, name: &str) {
     let Some(kind) = app.session.feature(name).map(|f| f.kind.clone()) else { return };
     let field = |field| Slot::Field(name.to_string(), field);
     match &kind {
-        FeatureKind::Sketch(sketch) => {
-            ui.weak(lang.t("Plan", "Plane"));
-            ui.label(plane(app, names, &sketch.plane));
-            if !sketch.curves.is_empty() {
-                row(ui, lang.t("Traits", "Lines"), &sketch.curves.len().to_string());
-            }
-            for (i, rect) in sketch.rects.iter().enumerate() {
-                let [w, h] = rect.size.each_ref().map(|v| length(app, v));
-                row(ui, &format!("{} {}", lang.t("Rectangle", "Rectangle"), i + 1), &format!("{w} x {h} mm"));
-            }
-            let dimensions = sketch.constraints.iter().filter_map(|c| Some((c, dimension(&c.kind)?)));
-            for (i, (constraint, (_, fr, en))) in dimensions.enumerate() {
-                let label = format!("{} {} · {}", lang.t("Cote", "Dimension"), i + 1, lang.t(fr, en));
-                number(app, ui, names, &label, Slot::Dimension(name.to_string(), constraint.name.clone()));
-            }
-            if let Some(state) = app.session.sketch_report(name) {
-                ui.label(sketch_state(lang, state));
-            }
-            ui.weak(lang.t("Le dessin ne se modifie pas encore ici.", "The drawing cannot be changed here yet."));
-        }
+        // Opens as a drawing: see [`crate::sketching`].
+        FeatureKind::Sketch(_) => {}
         FeatureKind::Extrude(extrude) => {
             row(ui, lang.t("Esquisse", "Sketch"), &names.feature(lang, &extrude.profile));
             match &extrude.extent {
@@ -248,7 +248,7 @@ fn length(app: &App, value: &Expr) -> String {
     app.session.eval(value).map_or("?".into(), |v| app.lang.number(v))
 }
 
-fn plane(app: &App, names: &Names, plane: &SketchPlane) -> String {
+pub(super) fn plane(app: &App, names: &Names, plane: &SketchPlane) -> String {
     let lang = app.lang;
     match plane {
         SketchPlane::Named(plane) => format!("{plane:?}"),
@@ -284,7 +284,7 @@ fn row(ui: &mut egui::Ui, label: &str, value: &str) {
 }
 
 /// A length, or an angle of a sketch. It goes in the part with Enter or when the field is left.
-fn number(app: &mut App, ui: &mut egui::Ui, names: &Names, label: &str, slot: Slot) {
+pub(super) fn number(app: &mut App, ui: &mut egui::Ui, names: &Names, label: &str, slot: Slot) {
     let lang = app.lang;
     let shown = app.shown(&slot);
     let mut text = match &app.typing {
@@ -313,8 +313,10 @@ fn number(app: &mut App, ui: &mut egui::Ui, names: &Names, label: &str, slot: Sl
                 edit = edit.text_color(ERROR);
             }
             let field = ui.add_enabled(app.session.question().is_none(), edit);
+            creating_bar::select_whole(ui, &field, &text);
             if field.changed() {
                 app.typing = Some((slot.clone(), text));
+                app.rejected = None;
             }
             if field.lost_focus() && app.typing.as_ref().is_some_and(|t| t.0 == slot) {
                 app.commit_typing();
@@ -324,6 +326,10 @@ fn number(app: &mut App, ui: &mut egui::Ui, names: &Names, label: &str, slot: Sl
             field.labelled_by(name.inner.id);
         });
     });
+    let typed = app.typing.iter().chain(&app.rejected).find(|t| t.0 == slot);
+    if let Some((_, typed)) = typed.filter(|t| typed_number(&t.1).is_none()) {
+        ui.colored_label(ERROR, not_a_number(lang, typed));
+    }
     let Some(expr) = app.session.expr(&slot) else { return };
     let calculation = names.calculation(lang, expr);
     let linked = match &expr.kind {

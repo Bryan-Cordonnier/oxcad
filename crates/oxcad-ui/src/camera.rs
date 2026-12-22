@@ -1,6 +1,8 @@
 //! Orthographic camera turning around the part, Z up. Screen positions are in points from the middle of the view,
 //! x to the right and y down.
 
+use oxcad_model::{Frame, Point2};
+
 pub type Vec3 = [f32; 3];
 
 pub fn dot(a: Vec3, b: Vec3) -> f32 {
@@ -35,6 +37,40 @@ impl Camera {
         let [right, up, eye] = self.axes();
         let d = std::array::from_fn(|i| p[i] - self.target[i]);
         [dot(d, right) / self.scale, -dot(d, up) / self.scale, dot(d, eye)]
+    }
+
+    /// Turns to look straight at a plane, x to the right. The x axis of a sketch is always level.
+    pub fn face(&mut self, frame: &Frame) {
+        let [x, normal] = [frame.x, frame.normal].map(|v| v.map(|c| c as f32));
+        self.yaw = (-x[0]).atan2(x[1]);
+        self.pitch = normal[2].atan2(normal[0].hypot(normal[1]));
+    }
+
+    /// Screen moves for one millimetre along the axes of a plane.
+    fn steps(&self, frame: &Frame) -> [[f64; 2]; 2] {
+        let [right, up, _] = self.axes();
+        let scale = f64::from(self.scale);
+        [frame.x, frame.y].map(|axis| {
+            let axis = axis.map(|c| c as f32);
+            [f64::from(dot(axis, right)) / scale, -f64::from(dot(axis, up)) / scale]
+        })
+    }
+
+    /// Screen position of a point of a plane.
+    pub fn show(&self, frame: &Frame, [u, v]: Point2) -> [f32; 2] {
+        let [x, y, _] = self.project(frame.origin.map(|c| c as f32));
+        let [a, b] = self.steps(frame);
+        [x + (u * a[0] + v * b[0]) as f32, y + (u * a[1] + v * b[1]) as f32]
+    }
+
+    /// The point of a plane under a screen position; `None` when the plane is seen from its edge.
+    pub fn point_on(&self, frame: &Frame, at: [f32; 2]) -> Option<Point2> {
+        let [x, y, _] = self.project(frame.origin.map(|c| c as f32));
+        let [dx, dy] = [f64::from(at[0] - x), f64::from(at[1] - y)];
+        let [a, b] = self.steps(frame);
+        let det = a[0] * b[1] - a[1] * b[0];
+        let flat = det.abs() * f64::from(self.scale).powi(2) < 0.02;
+        (!flat).then(|| [(dx * b[1] - dy * b[0]) / det, (dy * a[0] - dx * a[1]) / det])
     }
 
     fn slide(&mut self, x: f32, y: f32) {
@@ -106,6 +142,30 @@ mod tests {
         near(camera.project(p), [x, y, camera.project(p)[2]]);
         camera.pan(12., 5.);
         near(camera.project(p), [x + 12., y + 5., camera.project(p)[2]]);
+    }
+
+    #[test]
+    fn a_sketch_plane_is_seen_straight() {
+        use oxcad_model::Plane;
+        let below = Frame { origin: [1., 2., -3.], x: [1., 0., 0.], y: [0., -1., 0.], normal: [0., 0., -1.] };
+        let behind = Frame { origin: [0., 40., 0.], x: [-1., 0., 0.], y: [0., 0., 1.], normal: [0., 1., 0.] };
+        for frame in [Plane::XY.into(), Plane::XZ.into(), Plane::YZ.into(), below, behind] {
+            let mut camera = Camera { target: [3., 4., 5.], scale: 0.5, ..Camera::default() };
+            camera.face(&frame);
+            let [a, b, c] = [[0., 0.], [10., 0.], [0., 10.]].map(|p| camera.show(&frame, p));
+            near([b[0] - a[0], b[1] - a[1], 0.], [20., 0., 0.]);
+            near([c[0] - a[0], c[1] - a[1], 0.], [0., -20., 0.]);
+            // Still right once the view is turned a little.
+            camera.orbit(30., 20., [0.; 3]);
+            let there = camera.show(&frame, [7., -4.]);
+            let q = frame.point(7., -4., 0.).map(|c| c as f32);
+            near([there[0], there[1], 0.], [camera.project(q)[0], camera.project(q)[1], 0.]);
+            let back = camera.point_on(&frame, there).unwrap();
+            assert!((back[0] - 7.).abs() < 1e-3 && (back[1] + 4.).abs() < 1e-3, "{back:?}");
+        }
+        let mut camera = Camera::default();
+        camera.face(&Plane::XZ.into());
+        assert_eq!(camera.point_on(&Plane::XY.into(), [5., 5.]), None);
     }
 
     #[test]

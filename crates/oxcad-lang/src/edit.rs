@@ -59,9 +59,7 @@ pub fn add_feature(
     let root = tree(text)?;
     let part = part(&root).ok_or_else(|| error("E0104", "a file starts with `part \"Name\" {`"))?;
     let after = match after {
-        Some(after) => {
-            Some(find_block(&root, after).filter(|_| !after.contains('.')).ok_or_else(|| no_block(after))?)
-        }
+        Some(after) => Some(find_block(&root, after).filter(|_| !after.contains('.')).ok_or_else(|| no_block(after))?),
         None => entries(&part).last().cloned(),
     };
     let entry = Entry { head: format!("{keyword} {name}"), lines: Some(named_values(fields, ":")?) };
@@ -214,9 +212,9 @@ pub fn remove(text: &str, names: &[&str]) -> Result<String, Diagnostic> {
         // Already gone with the block it was in.
         let Some(node) = find_block(&tree(&text)?, &name) else { continue };
         // A `constrain`, `path` or `repeat` does not stay without anything in it.
-        let holder = node.parent().filter(|p| {
-            matches!(header(p)[0].as_str(), "constrain" | "path" | "repeat") && things(p).len() == 1
-        });
+        let holder = node
+            .parent()
+            .filter(|p| matches!(header(p)[0].as_str(), "constrain" | "path" | "repeat") && things(p).len() == 1);
         text = cut(&text, &holder.unwrap_or(node));
     }
     checked(text)
@@ -460,7 +458,7 @@ fn things(block: &SyntaxNode) -> Vec<Thing> {
         match words.as_slice() {
             ["constrain" | "path"] => things.extend(self::things(&node)),
             [word @ ("point" | "line" | "arc" | "circle" | "rect" | "repeat"), name, rest @ ..] => {
-                let points = rest.chunks_exact(2).filter(|p| matches!(p[0], "from" | "to" | "center"));
+                let points = rest.as_chunks::<2>().0.iter().filter(|p| matches!(p[0], "from" | "to" | "center"));
                 let uses = points.map(|p| p[1].to_string()).collect();
                 let kind = match *word {
                     "point" if rest.first() == Some(&"near") => Kind::Loose,
@@ -545,9 +543,8 @@ fn check_value(value: &str) -> Result<(), Diagnostic> {
 
 fn check_entry(entry: &str) -> Result<(), Diagnostic> {
     let root = tree(entry)?;
-    let is_entry = |n: &SyntaxNode| {
-        n.text() == entry && matches!(n.kind(), Statement | Block) && header(n) != ["constrain"]
-    };
+    let is_entry =
+        |n: &SyntaxNode| n.text() == entry && matches!(n.kind(), Statement | Block) && header(n) != ["constrain"];
     if is_one_line(entry) && root.first_child().is_some_and(|n| is_entry(&n)) {
         return Ok(());
     }
