@@ -438,7 +438,8 @@ impl fmt::Display for EdgeQueryKind {
     }
 }
 
-/// Clearance hole diameter in mm for a metric screw (ISO 273, medium series).
+/// Clearance hole diameter in mm for a metric screw: ISO 273:1979, medium series.
+// Checked on 22/12/2026 in the identical IS 1821:1987, https://law.resource.org/pub/in/bis/S01/is.1821.1987.pdf
 pub fn clearance_diameter(size: &str) -> Option<f64> {
     Some(match size {
         "M2" => 2.4,
@@ -451,7 +452,8 @@ pub fn clearance_diameter(size: &str) -> Option<f64> {
     })
 }
 
-/// Drill diameter in mm before tapping a metric coarse thread (nominal diameter minus pitch, ISO 2306).
+/// Drill diameter in mm before tapping a metric coarse thread: about the nominal diameter minus the pitch.
+// Checked on 22/12/2026 in https://amesweb.info/Screws/metric-tap-drill-chart.aspx, which cites ISO 2306:1972.
 pub fn tap_diameter(size: &str) -> Option<f64> {
     Some(match size {
         "M2" => 1.6,
@@ -465,12 +467,16 @@ pub fn tap_diameter(size: &str) -> Option<f64> {
 }
 
 /// Diameter and depth in mm of the hole for a heat-set insert.
-// shortcut: only the M3 estimate of the study; complete it with the inserts really used, their makers all differ.
+// M3 x 5.7 of CNC Kitchen: hole of 4.0 mm, at least 1 mm deeper than the insert, checked on 22/12/2026 in
+// https://www.cnckitchen.com/s/CNCKitchen_Heat-Set-Insert-Dimensions-and-Design-Guidelines.pdf
+// shortcut: only this insert; complete it with the ones really used, their makers all differ.
 pub fn heat_insert_hole(size: &str) -> Option<(f64, f64)> {
-    (size == "M3").then_some((4.0, 6.0))
+    (size == "M3").then_some((4.0, 6.7))
 }
 
-/// Theoretical head diameter in mm of a 90 degree countersunk screw (ISO 10642, which starts at M3).
+/// Largest theoretical head diameter in mm of a 90 degree countersunk screw: `dk` of ISO 10642:1997, from M3.
+// Checked on 22/12/2026 in the sample of the standard at standards.iteh.ai (M3, M5, M6, M8) and, for all, in
+// https://www.westfieldfasteners.co.uk/Standards/ScrewBolt-SHCsk-M.html
 pub fn countersink_diameter(size: &str) -> Option<f64> {
     Some(match size {
         "M3" => 6.72,
