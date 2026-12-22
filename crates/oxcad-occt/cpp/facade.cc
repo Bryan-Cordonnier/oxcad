@@ -16,6 +16,7 @@
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
@@ -27,9 +28,13 @@
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
+#include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Ax3.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Trsf.hxx>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -110,6 +115,12 @@ struct Result {
   }
 };
 
+double signed_volume(const TopoDS_Shape &s) {
+  GProp_GProps props;
+  BRepGProp::VolumeProperties(s, props);
+  return props.Mass();
+}
+
 gp_Pnt pnt(const Point &p) { return gp_Pnt(p.xyz[0], p.xyz[1], p.xyz[2]); }
 gp_Vec vec(const Point &p) { return gp_Vec(p.xyz[0], p.xyz[1], p.xyz[2]); }
 
@@ -129,13 +140,11 @@ Output blend(const Shape &in, Builder &op, rust::Slice<const size_t> edges, doub
   return out.take();
 }
 
-} // namespace
-
-Output extrude(rust::Slice<const Segment> segments, const Point &normal, const Point &sweep) {
+// The flat face inside a closed contour, and the edge of each segment.
+TopoDS_Face contour_face(rust::Slice<const Segment> segments, const Point &normal, std::vector<TopoDS_Edge> &edges) {
   std::vector<TopoDS_Vertex> vertices;
   for (const Segment &s : segments)
     vertices.push_back(BRepBuilderAPI_MakeVertex(pnt(s.start)));
-  std::vector<TopoDS_Edge> edges;
   BRepBuilderAPI_MakeWire wire;
   for (size_t i = 0; i < segments.size(); i++) {
     const Segment &s = segments[i];
@@ -152,14 +161,43 @@ Output extrude(rust::Slice<const Segment> segments, const Point &normal, const P
     }
     wire.Add(edges.back());
   }
-  TopoDS_Face face = BRepBuilderAPI_MakeFace(gp_Pln(pnt(segments[0].start), gp_Dir(vec(normal))), wire.Wire());
-  BRepPrimAPI_MakePrism op(face, vec(sweep));
-  Result out(op.Shape());
+  return BRepBuilderAPI_MakeFace(gp_Pln(pnt(segments[0].start), gp_Dir(vec(normal))), wire.Wire());
+}
+
+template <typename Sweep> Output swept(Sweep &op, const std::vector<TopoDS_Edge> &edges) {
+  TopoDS_Shape shape = op.Shape();
+  // A contour that turns towards the back of its plane gives a solid inside out.
+  if (signed_volume(shape) < 0)
+    shape.Reverse();
+  Result out(shape);
   out.mark(op.FirstShape(), OriginKind::Start, 0);
   out.mark(op.LastShape(), OriginKind::End, 0);
   for (size_t i = 0; i < edges.size(); i++)
     out.mark(op.Generated(edges[i]), OriginKind::Segment, i);
   return out.take();
+}
+
+} // namespace
+
+Output extrude(rust::Slice<const Segment> segments, const Point &normal, const Point &sweep) {
+  std::vector<TopoDS_Edge> edges;
+  TopoDS_Face face = contour_face(segments, normal, edges);
+  BRepPrimAPI_MakePrism op(face, vec(sweep));
+  return swept(op, edges);
+}
+
+Output revolve(rust::Slice<const Segment> segments, const Point &normal, const Point &origin, const Point &axis,
+               double angle) {
+  std::vector<TopoDS_Edge> edges;
+  TopoDS_Face face = contour_face(segments, normal, edges);
+  gp_Ax1 around(pnt(origin), gp_Dir(vec(axis)));
+  // Without an angle the ends are really joined, instead of two faces at the same place.
+  if (angle >= 2 * M_PI - 1e-9) {
+    BRepPrimAPI_MakeRevol op(face, around);
+    return swept(op, edges);
+  }
+  BRepPrimAPI_MakeRevol op(face, around, angle);
+  return swept(op, edges);
 }
 
 Output fillet(const Shape &in, rust::Slice<const size_t> edges, double radius) {
@@ -215,6 +253,31 @@ Output combine(const Shape &a, const Shape &b, Boolean kind) {
   return out.take();
 }
 
+std::array<double, 2> first_wall(const Shape &in, const Shape &tool, const Point &from, const Point &direction) {
+  TopTools_ListOfShape arguments, tools;
+  arguments.Append(in.shape);
+  tools.Append(tool.shape);
+  BRepAlgoAPI_BooleanOperation op;
+  op.SetArguments(arguments);
+  op.SetTools(tools);
+  op.SetOperation(BOPAlgo_COMMON);
+  op.Build();
+  if (!op.IsDone() || op.HasErrors())
+    throw std::runtime_error("OpenCascade could not find the first wall");
+  gp_Trsf along;
+  along.SetTransformation(gp_Ax3(pnt(from), gp_Dir(vec(direction))));
+  std::array<double, 2> first = {std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity()};
+  for (const TopoDS_Shape &wall : solids_of(op.Shape())) {
+    Bnd_Box box;
+    BRepBndLib::AddOptimal(wall.Moved(TopLoc_Location(along)), box, false, false);
+    double x0, y0, z0, x1, y1, z1;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    if (z0 < first[0])
+      first = {z0, z1};
+  }
+  return first;
+}
+
 std::unique_ptr<Shape> group(const Shape &a, const Shape &b) {
   TopoDS_Compound both;
   BRep_Builder builder;
@@ -238,9 +301,7 @@ rust::Vec<EdgeFaces> edges(const Shape &in) {
 }
 
 double volume(const Shape &in) {
-  GProp_GProps props;
-  BRepGProp::VolumeProperties(in.shape, props);
-  return props.Mass();
+  return signed_volume(in.shape);
 }
 
 std::array<double, 6> bounds(const Shape &in) {

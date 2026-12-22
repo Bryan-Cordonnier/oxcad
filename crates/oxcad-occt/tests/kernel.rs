@@ -1,5 +1,5 @@
 use oxcad_model::{Curve, Cylinder, FaceOrigin, Frame, Plane, Profile, Segment};
-use oxcad_occt::{Contact, OpResult, extrude};
+use oxcad_occt::{Contact, OpResult, extrude, revolve};
 use std::f64::consts::{PI, TAU};
 
 /// 40 x 30 x 50 box, faces from the segments: 0 is y=0, 1 is x=40, 2 is y=30, 3 is x=0.
@@ -234,4 +234,73 @@ fn cut_and_common_number_the_second_shape_after_the_first() {
     let square = block([0., 0., 0.], [20., 20., 10.]);
     let rest = square.shape.cut(&a.shape).unwrap();
     assert!(rest.shape.cut(&corner.shape).is_err());
+}
+
+#[test]
+fn revolution_volumes_and_history() {
+    // XZ rectangle, x from 10 to 20, z from 0 to 5: a flat ring around Z.
+    let corners = [[10., 0.], [20., 0.], [20., 5.], [10., 5.]];
+    let ring = |turn: f64| {
+        let mut points = corners.map(|[x, z]| [x * turn, z]);
+        if turn < 0. {
+            points.reverse();
+        }
+        profile((0..4).map(|i| Segment::line(i.to_string(), points[i], points[(i + 1) % 4])).collect())
+    };
+    let full = PI * (400. - 100.) * 5.;
+    for (side, axis) in [(1., 1.), (1., -1.), (-1., 1.), (-1., -1.)] {
+        for part in [1., 0.25, 0.75] {
+            let op = revolve(&ring(side), [0., 0.], [0., axis], TAU * part).unwrap();
+            close(op.shape.volume().unwrap(), full * part);
+            assert_eq!(op.history.len(), if part == 1. { 4 } else { 6 });
+            assert!(!op.history.contains(&FaceOrigin::Unknown));
+            let mesh = op.shape.tessellate(0.05, 0.2).unwrap();
+            assert!(mesh.is_watertight());
+            assert!((mesh.volume() / (full * part) - 1.).abs() < 0.01, "{}", mesh.volume());
+        }
+    }
+    // A quarter around +Z goes from +X to +Y, and starts on the sketch plane.
+    let quarter = revolve(&ring(1.), [0., 0.], [0., 1.], TAU / 4.).unwrap();
+    let [low, high] = quarter.shape.bounds().unwrap();
+    assert!(low[0] > -1e-6 && low[1] > -1e-6 && high[1] > 19.99, "{low:?} {high:?}");
+    let mesh = quarter.shape.tessellate(0.05, 0.2).unwrap();
+    let start = face(&quarter, FaceOrigin::Start) as u32;
+    let t = mesh.triangle_faces.iter().position(|f| *f == start).unwrap();
+    assert!(mesh.triangles[t].iter().all(|p| mesh.positions[*p as usize][1].abs() < 1e-6));
+
+    // Torus, and a sphere from a half disc whose flat side is on the axis.
+    let torus = profile(vec![Segment::arc("rim", [25., 0.], [20., 0.], TAU)]);
+    let op = revolve(&torus, [0., 0.], [0., 1.], TAU).unwrap();
+    close(op.shape.volume().unwrap(), 2. * PI * PI * 20. * 25.);
+    assert!(op.shape.tessellate(0.05, 0.2).unwrap().is_watertight());
+    let half_disc = profile(vec![
+        Segment::arc("round", [0., -10.], [0., 0.], PI),
+        Segment::line("axis", [0., 10.], [0., -10.]),
+    ]);
+    let op = revolve(&half_disc, [0., 0.], [0., 1.], TAU).unwrap();
+    close(op.shape.volume().unwrap(), 4000. / 3. * PI);
+    assert_eq!(op.history, [FaceOrigin::Segment(0)]);
+    assert!(op.shape.tessellate(0.05, 0.2).unwrap().is_watertight());
+}
+
+#[test]
+fn impossible_revolutions_are_refused() {
+    let disc = |x: f64| profile(vec![Segment::arc("rim", [x, 5.], [x, 0.], TAU)]);
+    assert!(revolve(&disc(5.1), [0., 0.], [0., 1.], TAU).is_ok());
+    // Only the furthest point of the circle is on the other side.
+    let error = revolve(&disc(4.9), [0., 0.], [0., 1.], TAU).err().unwrap();
+    assert!(error.0.contains("crosses the axis"), "{error}");
+    for angle in [0., -1., 7., f64::NAN] {
+        assert!(revolve(&disc(20.), [0., 0.], [0., 1.], angle).is_err());
+    }
+}
+
+#[test]
+fn first_wall_of_a_box_with_a_gap() {
+    let walls = block([0., 0., 0.], [2., 10., 10.]).shape.group(&block([8., 0., 0.], [2., 10., 10.]).shape).unwrap();
+    let tool = block([-5., 4., 4.], [50., 2., 2.]).shape;
+    let [enter, exit] = walls.first_wall(&tool, [-5., 0., 0.], [1., 0., 0.]).unwrap().unwrap();
+    assert!((enter - 5.).abs() < 1e-5 && (exit - 7.).abs() < 1e-5, "{enter} {exit}");
+    let beside = block([-5., 40., 4.], [50., 2., 2.]).shape;
+    assert_eq!(walls.first_wall(&beside, [-5., 0., 0.], [1., 0., 0.]).unwrap(), None);
 }

@@ -4,7 +4,7 @@
 //! valid for the shape they come from.
 
 use cxx::UniquePtr;
-use oxcad_model::{Curve, Cylinder, FaceOrigin, KernelError, Mesh, Point3, Profile, Segment};
+use oxcad_model::{Curve, Cylinder, FaceOrigin, KernelError, Mesh, Point2, Point3, Profile, Segment};
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 
@@ -70,10 +70,18 @@ mod ffi {
         include!("oxcad-occt/cpp/facade.h");
         type Shape;
         fn extrude(segments: &[Segment], normal: &Point, sweep: &Point) -> Result<Output>;
+        fn revolve(
+            segments: &[Segment],
+            normal: &Point,
+            origin: &Point,
+            axis: &Point,
+            angle: f64,
+        ) -> Result<Output>;
         fn fillet(shape: &Shape, edges: &[usize], radius: f64) -> Result<Output>;
         fn chamfer(shape: &Shape, edges: &[usize], distance: f64) -> Result<Output>;
         fn drill(shape: &Shape, tools: &[Tool]) -> Result<Output>;
         fn combine(a: &Shape, b: &Shape, kind: Boolean) -> Result<Output>;
+        fn first_wall(shape: &Shape, tool: &Shape, from: &Point, direction: &Point) -> Result<[f64; 2]>;
         fn group(a: &Shape, b: &Shape) -> Result<UniquePtr<Shape>>;
         fn solids(shape: &Shape) -> Result<usize>;
         fn edges(shape: &Shape) -> Result<Vec<EdgeFaces>>;
@@ -165,8 +173,60 @@ fn check(profile: &Profile) -> Result<(), KernelError> {
 /// Extrudes a closed profile along its frame normal, from height `from` to height `to` (`from < to`).
 pub fn extrude(profile: &Profile, from: f64, to: f64) -> Result<OpResult, KernelError> {
     check(profile)?;
-    let point = |[x, y]: [f64; 2]| ffi::Point { xyz: profile.frame.point(x, y, from) };
-    let segments: Vec<_> = profile
+    let normal = profile.frame.normal;
+    let sweep = normal.map(|c| c * (to - from));
+    finish(ffi::extrude(&segments(profile, from), &ffi::Point { xyz: normal }, &ffi::Point { xyz: sweep }))
+}
+
+/// Turns a closed profile around an axis of its plane, given in frame coordinates, by `angle` radians up to a full
+/// turn, counter-clockwise seen from the tip of the axis. A full turn has no `Start` nor `End` face, and a segment on
+/// the axis gives no face.
+pub fn revolve(profile: &Profile, origin: Point2, axis: Point2, angle: f64) -> Result<OpResult, KernelError> {
+    check(profile)?;
+    if !(angle > 0. && angle < TAU + 1e-9) {
+        return Err(KernelError("the angle must be more than 0 and at most a full turn".into()));
+    }
+    let [low, high] = sides(profile, origin, axis);
+    if low < -TOLERANCE && high > TOLERANCE {
+        return Err(KernelError("the profile crosses the axis".into()));
+    }
+    let point = |xyz| ffi::Point { xyz };
+    finish(ffi::revolve(
+        &segments(profile, 0.),
+        &point(profile.frame.normal),
+        &point(profile.frame.point(origin[0], origin[1], 0.)),
+        &point(profile.frame.direction(axis)),
+        angle,
+    ))
+}
+
+/// Smallest and largest signed distance from the axis to the profile.
+fn sides(profile: &Profile, origin: Point2, axis: Point2) -> [f64; 2] {
+    let length = axis[0].hypot(axis[1]);
+    let across = [-axis[1] / length, axis[0] / length];
+    let distance = |p: Point2| (p[0] - origin[0]) * across[0] + (p[1] - origin[1]) * across[1];
+    let mut range = [f64::INFINITY, f64::NEG_INFINITY];
+    let mut add = |d: f64| range = [range[0].min(d), range[1].max(d)];
+    for s in &profile.segments {
+        add(distance(s.start));
+        if let Curve::Arc { center, sweep } = s.curve {
+            let [x, y] = [s.start[0] - center[0], s.start[1] - center[1]];
+            for side in [1., -1.] {
+                // Angle from the start of the arc to its furthest point on this side, the way the arc turns.
+                let [u, v] = [across[0] * side, across[1] * side];
+                let turn = (x * v - y * u).atan2(x * u + y * v) * sweep.signum();
+                if turn.rem_euclid(TAU) <= sweep.abs() {
+                    add(distance(center) + side * x.hypot(y));
+                }
+            }
+        }
+    }
+    range
+}
+
+fn segments(profile: &Profile, height: f64) -> Vec<ffi::Segment> {
+    let point = |[x, y]: Point2| ffi::Point { xyz: profile.frame.point(x, y, height) };
+    profile
         .segments
         .iter()
         .map(|s| {
@@ -176,10 +236,7 @@ pub fn extrude(profile: &Profile, from: f64, to: f64) -> Result<OpResult, Kernel
             };
             ffi::Segment { start: point(s.start), center: point(center), sweep }
         })
-        .collect();
-    let normal = profile.frame.normal;
-    let sweep = normal.map(|c| c * (to - from));
-    finish(ffi::extrude(&segments, &ffi::Point { xyz: normal }, &ffi::Point { xyz: sweep }))
+        .collect()
 }
 
 impl Shape {
@@ -229,6 +286,12 @@ impl Shape {
     /// Keeps what is in both.
     pub fn common(&self, other: &Shape) -> Result<OpResult, KernelError> {
         finish(ffi::combine(&self.0, &other.0, ffi::Boolean::Common))
+    }
+
+    /// Where a straight tool enters and leaves the first wall of this shape: distances from `from` along `direction`.
+    pub fn first_wall(&self, tool: &Shape, from: Point3, direction: Point3) -> Result<Option<[f64; 2]>, KernelError> {
+        let wall = ffi::first_wall(&self.0, &tool.0, &ffi::Point { xyz: from }, &ffi::Point { xyz: direction });
+        Ok(Some(wall.map_err(failed)?).filter(|w| w[0].is_finite()))
     }
 
     /// Both shapes side by side, untouched. Faces and edges of `other` are numbered after those of `self`.
