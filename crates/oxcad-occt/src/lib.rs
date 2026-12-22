@@ -30,6 +30,7 @@ mod ffi {
         Unknown,
         Kept,
         Edge,
+        Face,
         Segment,
         Start,
         End,
@@ -84,6 +85,7 @@ mod ffi {
         ) -> Result<Output>;
         fn fillet(shape: &Shape, edges: &[usize], radius: f64) -> Result<Output>;
         fn chamfer(shape: &Shape, edges: &[usize], distance: f64) -> Result<Output>;
+        fn shell(shape: &Shape, open: &[usize], thickness: f64) -> Result<Output>;
         fn drill(shape: &Shape, tools: &[Tool]) -> Result<Output>;
         fn combine(a: &Shape, b: &Shape, kind: Boolean) -> Result<Output>;
         fn first_wall(shape: &Shape, tool: &Shape, from: &Point, direction: &Point) -> Result<[f64; 2]>;
@@ -135,6 +137,7 @@ fn converted(output: ffi::Output) -> OpResult {
         .map(|o| match o.kind {
             ffi::OriginKind::Kept => FaceOrigin::Kept(o.index),
             ffi::OriginKind::Edge => FaceOrigin::Edge(o.index),
+            ffi::OriginKind::Face => FaceOrigin::Face(o.index),
             ffi::OriginKind::Segment => FaceOrigin::Segment(o.index),
             ffi::OriginKind::Start => FaceOrigin::Start,
             ffi::OriginKind::End => FaceOrigin::End,
@@ -252,6 +255,26 @@ impl Shape {
 
     pub fn chamfer(&self, edges: &[usize], distance: f64) -> Result<OpResult, KernelError> {
         finish(ffi::chamfer(&self.0, edges, distance))
+    }
+
+    /// Hollows the solid, keeping walls of this thickness inside its faces, without the `open` ones.
+    pub fn shell(&self, open: &[usize], thickness: f64) -> Result<OpResult, KernelError> {
+        let op = finish(ffi::shell(&self.0, open, thickness))?;
+        let too_thick = || KernelError("the walls leave no room inside".into());
+        let (before, after) = (self.volume()?, op.shape.volume()?);
+        if !(after > 0. && after < before * (1. - 1e-9)) {
+            return Err(too_thick());
+        }
+        // Walls thicker than half of the shape swap sides: the inside then looks the same way as the outside.
+        for (face, origin) in op.history.iter().enumerate() {
+            if let FaceOrigin::Face(source) = *origin
+                && let (Some([_, n]), Some([_, m])) = (op.shape.plane(face)?, self.plane(source)?)
+                && n[0] * m[0] + n[1] * m[1] + n[2] * m[2] > 0.
+            {
+                return Err(too_thick());
+            }
+        }
+        Ok(op)
     }
 
     /// Removes cylinders.

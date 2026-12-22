@@ -321,3 +321,58 @@ fn planes_look_outwards() {
     assert_eq!(round.shape.plane(face(&round, FaceOrigin::Segment(0))).unwrap(), None);
     assert!(round.shape.plane(99).is_err());
 }
+
+#[test]
+fn shell_leaves_even_walls_and_names_both_sides() {
+    let op = cuboid();
+    let end = face(&op, FaceOrigin::End);
+    let cup = op.shape.shell(&[end], 2.).unwrap();
+    close(cup.shape.volume().unwrap(), 60_000. - 36. * 26. * 48.);
+    assert!(cup.shape.tessellate(0.05, 0.2).unwrap().is_watertight());
+    assert_eq!(cup.history.len(), 11, "{:?}", cup.history);
+    for source in 0..6 {
+        let [outside, outward] = cup.shape.plane(face(&cup, FaceOrigin::Kept(source))).unwrap().unwrap();
+        assert_eq!(outward, op.shape.plane(source).unwrap().unwrap()[1]);
+        if source != end {
+            let [inside, inward] = cup.shape.plane(face(&cup, FaceOrigin::Face(source))).unwrap().unwrap();
+            let gap: f64 = (0..3).map(|i| (outside[i] - inside[i]) * outward[i]).sum();
+            assert!((gap - 2.).abs() < 1e-6 && (0..3).all(|i| (inward[i] + outward[i]).abs() < 1e-9));
+        }
+    }
+    // Open at both ends: a tube.
+    let tube = op.shape.shell(&[end, face(&op, FaceOrigin::Start)], 2.).unwrap();
+    close(tube.shape.volume().unwrap(), 60_000. - 36. * 26. * 50.);
+    // 30 mm wide: walls of 16 mm cross each other.
+    for thickness in [15., 16., 24., 49., 200.] {
+        assert!(op.shape.shell(&[end], thickness).is_err(), "{thickness}");
+    }
+}
+
+#[test]
+fn shell_of_a_rounded_box_and_of_an_l() {
+    let quarter = PI / 2.;
+    // 84 x 54 with corners of 4, as the enclosure of the study.
+    let rounded = profile(vec![
+        Segment::line("bottom", [-38., -27.], [38., -27.]),
+        Segment::arc("c1", [38., -27.], [38., -23.], quarter),
+        Segment::line("right", [42., -23.], [42., 23.]),
+        Segment::arc("c2", [42., 23.], [38., 23.], quarter),
+        Segment::line("top", [38., 27.], [-38., 27.]),
+        Segment::arc("c3", [-38., 27.], [-38., 23.], quarter),
+        Segment::line("left", [-42., 23.], [-42., -23.]),
+        Segment::arc("c4", [-42., -23.], [-38., -23.], quarter),
+    ]);
+    let op = extrude(&rounded, 0., 32.).unwrap();
+    let cup = op.shape.shell(&[face(&op, FaceOrigin::End)], 2.).unwrap();
+    let area = |l: f64, w: f64, r: f64| l * w - (4. - PI) * r * r;
+    close(cup.shape.volume().unwrap(), area(84., 54., 4.) * 32. - area(80., 50., 2.) * 30.);
+    assert!(!cup.history.contains(&FaceOrigin::Unknown), "{:?}", cup.history);
+
+    // An inside corner: walls stay 2 mm thick and meet at a sharp edge.
+    let points = [[0., 0.], [40., 0.], [40., 15.], [15., 15.], [15., 40.], [0., 40.]];
+    let l = profile((0..6).map(|i| Segment::line(i.to_string(), points[i], points[(i + 1) % 6])).collect());
+    let op = extrude(&l, 0., 20.).unwrap();
+    let cup = op.shape.shell(&[face(&op, FaceOrigin::End)], 2.).unwrap();
+    close(cup.shape.volume().unwrap(), 975. * 20. - (36. * 11. + 11. * 25.) * 18.);
+    assert!(!cup.history.contains(&FaceOrigin::Unknown), "{:?}", cup.history);
+}

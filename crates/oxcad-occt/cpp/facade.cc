@@ -15,6 +15,7 @@
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
@@ -209,6 +210,26 @@ Output fillet(const Shape &in, rust::Slice<const size_t> edges, double radius) {
 Output chamfer(const Shape &in, rust::Slice<const size_t> edges, double distance) {
   BRepFilletAPI_MakeChamfer op(in.shape);
   return blend(in, op, edges, distance);
+}
+
+Output shell(const Shape &in, rust::Slice<const size_t> open, double thickness) {
+  TopTools_ListOfShape closing;
+  for (size_t f : open)
+    closing.Append(in.faces.FindKey(static_cast<int>(f) + 1));
+  BRepOffsetAPI_MakeThickSolid op;
+  op.MakeThickSolidByJoin(in.shape, closing, -thickness, 1e-4, BRepOffset_Skin, false, false, GeomAbs_Intersection);
+  if (!op.IsDone())
+    throw std::runtime_error("OpenCascade could not hollow the shape");
+  Result out(op.Shape());
+  // The outside goes through untouched. Modified() of a closing face is its rim, Generated() of another one is the
+  // inside: marked in this order, the outside never takes the name of the inside.
+  for (int f = 1; f <= in.faces.Extent(); f++)
+    out.mark(in.faces(f), OriginKind::Kept, f - 1);
+  for (size_t f : open)
+    out.mark(op.Modified(in.faces.FindKey(static_cast<int>(f) + 1)), OriginKind::Kept, f);
+  for (int f = 1; f <= in.faces.Extent(); f++)
+    out.mark(op.Generated(in.faces(f)), OriginKind::Face, f - 1);
+  return out.take();
 }
 
 Output drill(const Shape &in, rust::Slice<const Tool> tools) {

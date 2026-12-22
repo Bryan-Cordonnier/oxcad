@@ -49,6 +49,7 @@ Output revolve(rust::Slice<const Segment> segments, const Point &normal, const P
                double angle);
 Output fillet(const Shape &in, rust::Slice<const size_t> edges, double radius);
 Output chamfer(const Shape &in, rust::Slice<const size_t> edges, double distance);
+Output shell(const Shape &in, rust::Slice<const size_t> open, double thickness);
 Output drill(const Shape &in, rust::Slice<const Tool> tools);
 Output combine(const Shape &a, const Shape &b, Boolean kind);
 std::array<double, 2> first_wall(const Shape &in, const Shape &tool, const Point &from, const Point &direction);

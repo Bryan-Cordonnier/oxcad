@@ -6,6 +6,7 @@ fn main() {
         .flag("-isystem/usr/include/opencascade")
         .compile("oxcad-facade");
     for lib in [
+        "TKOffset",
         "TKFillet",
         "TKMesh",
         "TKBO",
