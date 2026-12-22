@@ -1,8 +1,10 @@
 //! From a sketch as written to exact positions and closed contours:
 //! [`evaluate`] -> [`solve`] -> [`regions`]. No kernel here.
 
-#[allow(dead_code)] // until the solver
 mod equations;
+mod solve;
+
+pub use solve::{Solution, SolveError, solve};
 
 use oxcad_model::*;
 
