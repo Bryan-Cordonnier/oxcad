@@ -27,6 +27,7 @@
 #include <Geom_Circle.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -94,6 +95,8 @@ struct Result {
     for (int i = 0; i < shape->faces.Extent(); i++)
       origins.push_back({OriginKind::Unknown, 0});
   }
+
+  Result(const TopoDS_Shape &s, const rust::Vec<Origin> &known) : Result(s) { origins = known; }
 
   void mark(const TopoDS_Shape &face, OriginKind kind, size_t index) {
     int i = shape->faces.FindIndex(face);
@@ -271,6 +274,37 @@ Output drill(const Shape &in, rust::Slice<const Tool> tools) {
   return out.take();
 }
 
+namespace {
+
+// A boolean operation cuts a face along the outline of whatever lies flat on it, even when both sides stay. Those
+// pieces are one face with one name: join them again, and only them.
+Result joined_again(const Result &in) {
+  const Shape &shape = *in.shape;
+  ShapeUpgrade_UnifySameDomain unify(shape.shape, true, true, false);
+  bool split = false;
+  for (int e = 1; e <= shape.edges.Extent(); e++) {
+    const TopTools_ListOfShape &sides = shape.edges(e);
+    int a = shape.faces.FindIndex(sides.First()), b = shape.faces.FindIndex(sides.Last());
+    const Origin &x = in.origins[a - 1], &y = in.origins[b - 1];
+    if (a != b && x.kind != OriginKind::Unknown && x.kind == y.kind && x.index == y.index)
+      split = true;
+    else
+      unify.KeepShape(shape.edges.FindKey(e));
+  }
+  if (!split)
+    return Result(shape.shape, in.origins);
+  unify.Build();
+  Result out(unify.Shape());
+  for (int f = 1; f <= shape.faces.Extent(); f++) {
+    const Origin &origin = in.origins[f - 1];
+    out.mark(unify.History()->Modified(shape.faces(f)), origin.kind, origin.index);
+    out.mark(shape.faces(f), origin.kind, origin.index);
+  }
+  return out;
+}
+
+} // namespace
+
 Output combine(const Shape &a, const Shape &b, Boolean kind) {
   TopTools_ListOfShape arguments, tools;
   arguments.Append(a.shape);
@@ -287,7 +321,7 @@ Output combine(const Shape &a, const Shape &b, Boolean kind) {
     out.mark_modified(op, a.faces(f), OriginKind::Kept, f - 1);
   for (int f = 1; f <= b.faces.Extent(); f++)
     out.mark_modified(op, b.faces(f), OriginKind::Kept, a.faces.Extent() + f - 1);
-  return out.take();
+  return joined_again(out).take();
 }
 
 std::array<double, 2> first_wall(const Shape &in, const Shape &tool, const Point &from, const Point &direction) {

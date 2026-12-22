@@ -376,3 +376,21 @@ fn shell_of_a_rounded_box_and_of_an_l() {
     close(cup.shape.volume().unwrap(), 975. * 20. - (36. * 11. + 11. * 25.) * 18.);
     assert!(!cup.history.contains(&FaceOrigin::Unknown), "{:?}", cup.history);
 }
+
+#[test]
+fn a_merge_does_not_split_faces() {
+    // The post starts in the plane of the bottom, and stands flush with one side.
+    let base = block([0., 0., 0.], [40., 30., 10.]);
+    let post = block([0., 10., 0.], [10., 10., 25.]);
+    let (contact, op) = base.shape.fuse(&post.shape).unwrap();
+    assert_eq!(contact, Contact::Joined);
+    close(op.shape.volume().unwrap(), 12_000. + 1_500.);
+    // The bottom stays whole; the flush side keeps two names, so two faces.
+    let start = FaceOrigin::Kept(face(&base, FaceOrigin::Start));
+    assert_eq!(op.history.iter().filter(|o| **o == start).count(), 1, "{:?}", op.history);
+    let flush = FaceOrigin::Kept(6 + face(&post, FaceOrigin::Segment(3)));
+    assert_eq!(op.history.iter().filter(|o| **o == flush).count(), 1, "{:?}", op.history);
+    assert_eq!(op.history.len(), 6 + 5);
+    assert!(!op.history.contains(&FaceOrigin::Unknown));
+    assert!(op.shape.tessellate(0.05, 0.2).unwrap().is_watertight());
+}
