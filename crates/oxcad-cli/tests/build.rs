@@ -57,3 +57,32 @@ fn errors_go_to_stderr_and_write_nothing() {
     assert!(!ok && stdout.is_empty() && !stl.exists());
     assert!(stderr.contains("error E0505 at ") && stderr.contains("bad.part:35:17"), "{stderr}");
 }
+
+#[test]
+fn a_lid_reads_its_box_and_gives_both_formats() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let (stl, threemf) = (dir.join("lid.stl"), dir.join("lid.3mf"));
+    let lid = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/lid.part");
+    let run = |args: &[&Path]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_oxcad")).arg("build").args(args).output().unwrap();
+        (out.status.code().unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    let [to_stl, to_3mf] = ["--stl", "--3mf"].map(Path::new);
+    assert_eq!(run(&[to_3mf, &threemf, Path::new(lid), to_stl, &stl]), (0, String::new()));
+    assert!(read_stl(&stl).is_watertight());
+    assert!(fs::read(&threemf).unwrap().starts_with(b"PK"));
+    for wrong in [
+        &[Path::new(lid)][..],
+        &[Path::new(lid), to_stl],
+        &[to_stl, &stl],
+        &[Path::new(lid), to_stl, &stl, to_stl, &stl],
+    ] {
+        assert_eq!(run(wrong).0, 2, "{wrong:?}");
+    }
+    // Never over a source.
+    let source = dir.join("source.part");
+    fs::write(&source, "kept").unwrap();
+    let (code, error) = run(&[Path::new(lid), to_stl, &source]);
+    assert!(code == 1 && error.contains("this is the name of a part"), "{error}");
+    assert_eq!(fs::read_to_string(&source).unwrap(), "kept");
+}
