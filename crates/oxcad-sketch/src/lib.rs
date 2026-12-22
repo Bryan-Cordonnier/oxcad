@@ -5,7 +5,7 @@ mod contour;
 mod equations;
 mod solve;
 
-pub use contour::{Region, regions};
+pub use contour::regions;
 pub use solve::{Solution, SolveError, drag, solve};
 
 use oxcad_model::*;

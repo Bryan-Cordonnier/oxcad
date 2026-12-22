@@ -1,6 +1,9 @@
 #include "oxcad-occt/cpp/facade.h"
 #include "oxcad-occt/src/lib.rs.h"
 
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_BooleanOperation.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -8,24 +11,35 @@
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
 #include <Geom_Circle.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopoDS_Wire.hxx>
+#include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Ax3.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Trsf.hxx>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -38,19 +52,52 @@ Shape::Shape(const TopoDS_Shape &s) : shape(s) {
 
 namespace {
 
+std::vector<TopoDS_Shape> solids_of(const TopoDS_Shape &s) {
+  std::vector<TopoDS_Shape> solids;
+  for (TopExp_Explorer e(s, TopAbs_SOLID); e.More(); e.Next())
+    solids.push_back(e.Current());
+  return solids;
+}
+
+// Operations wrap even a single solid in a compound, which some later operations refuse.
+TopoDS_Shape unwrap(const TopoDS_Shape &s) {
+  std::vector<TopoDS_Shape> solids = solids_of(s);
+  return solids.size() == 1 ? solids[0] : s;
+}
+
+// True when matter holds only by an edge or a point somewhere: it cannot be made.
+bool is_pinched(const Shape &s) {
+  for (int e = 1; e <= s.edges.Extent(); e++)
+    if (s.edges(e).Extent() > 2)
+      return true;
+  // shortcut: a solid that touches itself at a single point is not seen; check vertices if a part ever does it.
+  std::vector<TopoDS_Shape> solids = solids_of(s.shape);
+  for (size_t i = 0; i < solids.size(); i++)
+    for (size_t j = 0; j < i; j++) {
+      BRepExtrema_DistShapeShape distance(solids[i], solids[j]);
+      if (!distance.IsDone())
+        throw std::runtime_error("OpenCascade could not measure the distance between two pieces");
+      if (distance.Value() < 1e-6)
+        return true;
+    }
+  return false;
+}
+
 // Checks the result of an operation and collects the origin of each of its faces.
 struct Result {
   std::unique_ptr<Shape> shape;
   rust::Vec<Origin> origins;
 
-  explicit Result(const TopoDS_Shape &s) : shape(std::make_unique<Shape>(s)) {
+  explicit Result(const TopoDS_Shape &s) : shape(std::make_unique<Shape>(unwrap(s))) {
     if (!TopExp_Explorer(s, TopAbs_SOLID).More())
-      throw std::runtime_error("the result is not a solid");
+      throw std::runtime_error("no volume is left");
     if (!BRepCheck_Analyzer(s).IsValid())
       throw std::runtime_error("the result is not a valid shape");
     for (int i = 0; i < shape->faces.Extent(); i++)
       origins.push_back({OriginKind::Unknown, 0});
   }
+
+  Result(const TopoDS_Shape &s, const rust::Vec<Origin> &known) : Result(s) { origins = known; }
 
   void mark(const TopoDS_Shape &face, OriginKind kind, size_t index) {
     int i = shape->faces.FindIndex(face);
@@ -69,8 +116,17 @@ struct Result {
     mark(face, kind, index);
   }
 
-  Output take() { return {std::move(shape), std::move(origins)}; }
+  Output take() {
+    bool pinched = is_pinched(*shape);
+    return {std::move(shape), std::move(origins), pinched};
+  }
 };
+
+double signed_volume(const TopoDS_Shape &s) {
+  GProp_GProps props;
+  BRepGProp::VolumeProperties(s, props);
+  return props.Mass();
+}
 
 gp_Pnt pnt(const Point &p) { return gp_Pnt(p.xyz[0], p.xyz[1], p.xyz[2]); }
 gp_Vec vec(const Point &p) { return gp_Vec(p.xyz[0], p.xyz[1], p.xyz[2]); }
@@ -91,13 +147,11 @@ Output blend(const Shape &in, Builder &op, rust::Slice<const size_t> edges, doub
   return out.take();
 }
 
-} // namespace
-
-Output extrude(rust::Slice<const Segment> segments, const Point &normal, const Point &sweep) {
+// A closed contour; adds the edge of each segment to `edges`.
+TopoDS_Wire contour(rust::Slice<const Segment> segments, const Point &normal, std::vector<TopoDS_Edge> &edges) {
   std::vector<TopoDS_Vertex> vertices;
   for (const Segment &s : segments)
     vertices.push_back(BRepBuilderAPI_MakeVertex(pnt(s.start)));
-  std::vector<TopoDS_Edge> edges;
   BRepBuilderAPI_MakeWire wire;
   for (size_t i = 0; i < segments.size(); i++) {
     const Segment &s = segments[i];
@@ -114,14 +168,79 @@ Output extrude(rust::Slice<const Segment> segments, const Point &normal, const P
     }
     wire.Add(edges.back());
   }
-  TopoDS_Face face = BRepBuilderAPI_MakeFace(gp_Pln(pnt(segments[0].start), gp_Dir(vec(normal))), wire.Wire());
-  BRepPrimAPI_MakePrism op(face, vec(sweep));
-  Result out(op.Shape());
+  return wire.Wire();
+}
+
+// The flat face inside the first contour and outside the others, and the edge of each segment.
+TopoDS_Face contour_face(const Outline &outline, const Point &normal, std::vector<TopoDS_Edge> &edges) {
+  rust::Slice<const Segment> segments(outline.segments.data(), outline.segments.size());
+  size_t first = 0;
+  auto next = [&](size_t count) {
+    first += count;
+    return contour(rust::Slice<const Segment>(segments.data() + first - count, count), normal, edges);
+  };
+  gp_Pln plane(pnt(segments[0].start), gp_Dir(vec(normal)));
+  BRepBuilderAPI_MakeFace face(plane, next(outline.contours[0].count));
+  for (size_t i = 1; i < outline.contours.size(); i++) {
+    TopoDS_Wire hole = next(outline.contours[i].count);
+    // Around the matter, so the other way than the outer contour, which MakeFace turns counter-clockwise.
+    if (outline.contours[i].counter_clockwise)
+      hole.Reverse();
+    face.Add(hole);
+  }
+  if (!BRepCheck_Analyzer(face.Face()).IsValid())
+    throw std::runtime_error("the contours do not enclose a surface");
+  return face;
+}
+
+template <typename Sweep> Output swept(Sweep &op, const std::vector<TopoDS_Edge> &edges) {
+  TopoDS_Shape shape = op.Shape();
+  // A contour that turns towards the back of its plane gives a solid inside out.
+  if (signed_volume(shape) < 0)
+    shape.Reverse();
+  Result out(shape);
   out.mark(op.FirstShape(), OriginKind::Start, 0);
   out.mark(op.LastShape(), OriginKind::End, 0);
-  for (size_t i = 0; i < edges.size(); i++)
-    out.mark(op.Generated(edges[i]), OriginKind::Segment, i);
+  for (size_t i = 0; i < edges.size(); i++) {
+    const TopTools_ListOfShape &made = op.Generated(edges[i]);
+    out.mark(made, OriginKind::Segment, i);
+    if (!made.IsEmpty())
+      continue;
+    // A revolution does not say which flat face comes from an edge square to the axis: it is the one under the
+    // middle of the edge. There is none for an edge on the axis.
+    BRepAdaptor_Curve curve(edges[i]);
+    TopoDS_Vertex middle =
+        BRepBuilderAPI_MakeVertex(curve.Value((curve.FirstParameter() + curve.LastParameter()) / 2));
+    for (int f = 1; f <= out.shape->faces.Extent(); f++) {
+      BRepExtrema_DistShapeShape distance(middle, out.shape->faces(f));
+      if (distance.IsDone() && distance.Value() < 1e-6)
+        out.mark(out.shape->faces(f), OriginKind::Segment, i);
+    }
+  }
   return out.take();
+}
+
+} // namespace
+
+Output extrude(const Outline &outline, const Point &normal, const Point &sweep) {
+  std::vector<TopoDS_Edge> edges;
+  TopoDS_Face face = contour_face(outline, normal, edges);
+  BRepPrimAPI_MakePrism op(face, vec(sweep));
+  return swept(op, edges);
+}
+
+Output revolve(const Outline &outline, const Point &normal, const Point &origin, const Point &axis,
+               double angle) {
+  std::vector<TopoDS_Edge> edges;
+  TopoDS_Face face = contour_face(outline, normal, edges);
+  gp_Ax1 around(pnt(origin), gp_Dir(vec(axis)));
+  // Without an angle the ends are really joined, instead of two faces at the same place.
+  if (angle >= 2 * M_PI - 1e-9) {
+    BRepPrimAPI_MakeRevol op(face, around);
+    return swept(op, edges);
+  }
+  BRepPrimAPI_MakeRevol op(face, around, angle);
+  return swept(op, edges);
 }
 
 Output fillet(const Shape &in, rust::Slice<const size_t> edges, double radius) {
@@ -132,6 +251,26 @@ Output fillet(const Shape &in, rust::Slice<const size_t> edges, double radius) {
 Output chamfer(const Shape &in, rust::Slice<const size_t> edges, double distance) {
   BRepFilletAPI_MakeChamfer op(in.shape);
   return blend(in, op, edges, distance);
+}
+
+Output shell(const Shape &in, rust::Slice<const size_t> open, double thickness) {
+  TopTools_ListOfShape closing;
+  for (size_t f : open)
+    closing.Append(in.faces.FindKey(static_cast<int>(f) + 1));
+  BRepOffsetAPI_MakeThickSolid op;
+  op.MakeThickSolidByJoin(in.shape, closing, -thickness, 1e-4, BRepOffset_Skin, false, false, GeomAbs_Intersection);
+  if (!op.IsDone())
+    throw std::runtime_error("OpenCascade could not hollow the shape");
+  Result out(op.Shape());
+  // The outside goes through untouched. Modified() of a closing face is its rim, Generated() of another one is the
+  // inside: marked in this order, the outside never takes the name of the inside.
+  for (int f = 1; f <= in.faces.Extent(); f++)
+    out.mark(in.faces(f), OriginKind::Kept, f - 1);
+  for (size_t f : open)
+    out.mark(op.Modified(in.faces.FindKey(static_cast<int>(f) + 1)), OriginKind::Kept, f);
+  for (int f = 1; f <= in.faces.Extent(); f++)
+    out.mark(op.Generated(in.faces(f)), OriginKind::Face, f - 1);
+  return out.take();
 }
 
 Output drill(const Shape &in, rust::Slice<const Tool> tools) {
@@ -158,6 +297,92 @@ Output drill(const Shape &in, rust::Slice<const Tool> tools) {
   return out.take();
 }
 
+namespace {
+
+// A boolean operation cuts a face along the outline of whatever lies flat on it, even when both sides stay. Those
+// pieces are one face with one name: join them again, and only them.
+Result joined_again(const Result &in) {
+  const Shape &shape = *in.shape;
+  ShapeUpgrade_UnifySameDomain unify(shape.shape, true, true, false);
+  bool split = false;
+  for (int e = 1; e <= shape.edges.Extent(); e++) {
+    const TopTools_ListOfShape &sides = shape.edges(e);
+    int a = shape.faces.FindIndex(sides.First()), b = shape.faces.FindIndex(sides.Last());
+    const Origin &x = in.origins[a - 1], &y = in.origins[b - 1];
+    if (a != b && x.kind != OriginKind::Unknown && x.kind == y.kind && x.index == y.index)
+      split = true;
+    else
+      unify.KeepShape(shape.edges.FindKey(e));
+  }
+  if (!split)
+    return Result(shape.shape, in.origins);
+  unify.Build();
+  Result out(unify.Shape());
+  for (int f = 1; f <= shape.faces.Extent(); f++) {
+    const Origin &origin = in.origins[f - 1];
+    out.mark(unify.History()->Modified(shape.faces(f)), origin.kind, origin.index);
+    out.mark(shape.faces(f), origin.kind, origin.index);
+  }
+  return out;
+}
+
+} // namespace
+
+Output combine(const Shape &a, const Shape &b, Boolean kind) {
+  TopTools_ListOfShape arguments, tools;
+  arguments.Append(a.shape);
+  tools.Append(b.shape);
+  BRepAlgoAPI_BooleanOperation op;
+  op.SetArguments(arguments);
+  op.SetTools(tools);
+  op.SetOperation(kind == Boolean::Fuse ? BOPAlgo_FUSE : kind == Boolean::Cut ? BOPAlgo_CUT : BOPAlgo_COMMON);
+  op.Build();
+  if (!op.IsDone() || op.HasErrors())
+    throw std::runtime_error("OpenCascade could not combine the shapes");
+  Result out(op.Shape());
+  for (int f = 1; f <= a.faces.Extent(); f++)
+    out.mark_modified(op, a.faces(f), OriginKind::Kept, f - 1);
+  for (int f = 1; f <= b.faces.Extent(); f++)
+    out.mark_modified(op, b.faces(f), OriginKind::Kept, a.faces.Extent() + f - 1);
+  return joined_again(out).take();
+}
+
+std::array<double, 2> first_wall(const Shape &in, const Shape &tool, const Point &from, const Point &direction) {
+  TopTools_ListOfShape arguments, tools;
+  arguments.Append(in.shape);
+  tools.Append(tool.shape);
+  BRepAlgoAPI_BooleanOperation op;
+  op.SetArguments(arguments);
+  op.SetTools(tools);
+  op.SetOperation(BOPAlgo_COMMON);
+  op.Build();
+  if (!op.IsDone() || op.HasErrors())
+    throw std::runtime_error("OpenCascade could not find the first wall");
+  gp_Trsf along;
+  along.SetTransformation(gp_Ax3(pnt(from), gp_Dir(vec(direction))));
+  std::array<double, 2> first = {std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity()};
+  for (const TopoDS_Shape &wall : solids_of(op.Shape())) {
+    Bnd_Box box;
+    BRepBndLib::AddOptimal(wall.Moved(TopLoc_Location(along)), box, false, false);
+    double x0, y0, z0, x1, y1, z1;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    if (z0 < first[0])
+      first = {z0, z1};
+  }
+  return first;
+}
+
+std::unique_ptr<Shape> group(const Shape &a, const Shape &b) {
+  TopoDS_Compound both;
+  BRep_Builder builder;
+  builder.MakeCompound(both);
+  builder.Add(both, a.shape);
+  builder.Add(both, b.shape);
+  return std::make_unique<Shape>(both);
+}
+
+size_t solids(const Shape &in) { return solids_of(in.shape).size(); }
+
 rust::Vec<EdgeFaces> edges(const Shape &in) {
   rust::Vec<EdgeFaces> out;
   for (int e = 1; e <= in.edges.Extent(); e++) {
@@ -169,10 +394,21 @@ rust::Vec<EdgeFaces> edges(const Shape &in) {
   return out;
 }
 
+FacePlane plane(const Shape &in, size_t face) {
+  const TopoDS_Face &f = TopoDS::Face(in.faces.FindKey(static_cast<int>(face) + 1));
+  BRepAdaptor_Surface surface(f, false);
+  if (surface.GetType() != GeomAbs_Plane)
+    return {false, {{0, 0, 0}}, {{0, 0, 0}}};
+  gp_Pln plane = surface.Plane();
+  gp_Pnt p = plane.Location();
+  gp_Dir n = plane.XAxis().Direction().Crossed(plane.YAxis().Direction());
+  if (f.Orientation() == TopAbs_REVERSED)
+    n.Reverse();
+  return {true, {{p.X(), p.Y(), p.Z()}}, {{n.X(), n.Y(), n.Z()}}};
+}
+
 double volume(const Shape &in) {
-  GProp_GProps props;
-  BRepGProp::VolumeProperties(in.shape, props);
-  return props.Mass();
+  return signed_volume(in.shape);
 }
 
 std::array<double, 6> bounds(const Shape &in) {

@@ -1,9 +1,10 @@
-use crate::names::{after, edge_query, find_edges, find_face};
-use crate::report::{FeatureReport, Report};
+use crate::names::{Merges, after, edge_query, find_edges, find_face};
+use crate::report::{FeatureReport, Report, SketchReport};
 use crate::sketch;
 use oxcad_model::*;
-use oxcad_occt::{OpResult, Shape, extrude};
+use oxcad_occt::{Contact, OpResult, Shape, extrude, revolve};
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// Printing tolerances: distance from the true surface (mm) and turn of one facet (radians).
 const MESH_DEFLECTION: f64 = 0.05;
@@ -11,7 +12,10 @@ const MESH_ANGLE: f64 = 0.2;
 
 /// A rebuilt part.
 pub struct Build {
+    /// All the bodies together.
     pub shape: Shape,
+    /// A finished part has a single body; see also [`Report::pieces`].
+    pub bodies: Vec<BuiltBody>,
     pub mesh: Mesh,
     /// Name of each face; `mesh.triangle_faces` holds indices in this list.
     pub face_names: Vec<FaceName>,
@@ -19,6 +23,12 @@ pub struct Build {
     /// Twice the same face is a seam: not an edge of the part, not to be drawn.
     pub edges: Vec<[usize; 2]>,
     pub report: Report,
+}
+
+pub struct BuiltBody {
+    pub name: String,
+    /// Its triangles in [`Build::mesh`]. Two bodies never share a vertex.
+    pub triangles: Range<usize>,
 }
 
 impl Build {
@@ -29,9 +39,10 @@ impl Build {
 }
 
 struct Extrusion {
-    profile: Profile,
-    /// Middle of the extrusion along the profile normal.
-    middle: f64,
+    profiles: Vec<Profile>,
+    /// Ends along the profile normal.
+    from: f64,
+    to: f64,
 }
 
 struct Solid {
@@ -39,51 +50,117 @@ struct Solid {
     names: Vec<FaceName>,
 }
 
+struct Body {
+    name: String,
+    solid: Solid,
+}
+
+/// The part while it is rebuilt.
+#[derive(Default)]
+struct Bodies<'a> {
+    list: Vec<Body>,
+    extrusions: HashMap<&'a str, Extrusion>,
+    merges: Merges,
+}
+
 /// Rebuilds the part from the first feature to the last. Stops at the first error.
 pub fn build(part: &Part) -> Result<Build, Diagnostic> {
+    rebuild(part, |feature, sketch, values| sketch::profiles(sketch, &feature.span, values))
+}
+
+/// `surfaces` turns a sketch into profiles, all in the same frame.
+fn rebuild(
+    part: &Part,
+    surfaces: impl Fn(&Feature, &Sketch, &Values) -> Result<(Vec<Profile>, SketchReport), Diagnostic>,
+) -> Result<Build, Diagnostic> {
     let values = Values::new(&part.params)?;
-    let mut sketches: HashMap<&str, Profile> = HashMap::new();
-    let mut extrusions: HashMap<&str, Extrusion> = HashMap::new();
-    let mut solid: Option<Solid> = None;
+    let mut sketches: HashMap<&str, Vec<Profile>> = HashMap::new();
+    let mut bodies = Bodies::default();
     let mut features = Vec::new();
     let end_of_part = part.features.last().map_or(0..0, |f| f.span.clone());
 
     for feature in &part.features {
         let kernel = |e: KernelError| kernel_error(feature, e);
         let name = feature.name.as_str();
-        let before = solid.as_ref().map_or(Ok(0.), |s| s.shape.volume()).map_err(kernel)?;
+        let before = bodies.volume().map_err(kernel)?;
+        let mut defined = None;
         let detail = match &feature.kind {
             FeatureKind::Sketch(sketch) => {
-                let profile = sketch::profile(sketch, &feature.span, &values)?;
-                let detail = format!("closed, {} segments", profile.segments.len());
-                sketches.insert(name, profile);
+                let (profiles, report) = surfaces(feature, sketch, &values)?;
+                let segments: usize = profiles.iter().flat_map(Profile::contours).map(<[_]>::len).sum();
+                let detail = match profiles.iter().flat_map(Profile::contours).count() {
+                    1 => format!("closed, {segments} segments"),
+                    n => format!("{n} closed contours, {segments} segments"),
+                };
+                sketches.insert(name, profiles);
+                defined = Some(report);
                 detail
             }
             FeatureKind::Extrude(e) => {
-                let profile = sketches.get(e.profile.as_str()).ok_or_else(|| {
-                    Diagnostic::new(
-                        "E0201",
-                        format!("there is no sketch `{}` above", e.profile),
-                        e.profile_span.clone(),
-                    )
-                })?;
-                if solid.is_some() {
-                    let message = "a second extrusion is not supported yet (bodies cannot be merged)";
-                    return Err(Diagnostic::new("E0103", message, feature.span.clone()));
+                let profiles = find_sketch(&sketches, &e.profile, &e.profile_span)?;
+                let (from, to) = match &e.extent {
+                    Extent::Distance(distance) => ends(values.positive("the distance", distance)?, e.direction),
+                    Extent::UpTo(face) => bodies.up_to(face, &profiles[0].frame)?,
+                };
+                let solid = sweep(feature, profiles, |p| extrude(p, from, to))?;
+                bodies.join(feature, solid, &e.body)?;
+                bodies.extrusions.insert(name, Extrusion { profiles: profiles.to_vec(), from, to });
+                format!("{} mm", rounded(to - from))
+            }
+            FeatureKind::Cut(cut) => {
+                bodies.needed(feature)?;
+                let profiles = find_sketch(&sketches, &cut.profile.name, &cut.profile.span)?;
+                let frame = &profiles[0].frame;
+                let beyond = bodies.reach(frame.origin).map_err(kernel)?;
+                let tool = |(from, to)| sweep(feature, profiles, |p| extrude(p, from, to));
+                let (from, to) = match &cut.depth {
+                    CutDepth::Distance(depth) => ends(values.positive("the depth", depth)?, cut.direction),
+                    CutDepth::Through => (-beyond, beyond),
+                    CutDepth::ThroughNext => {
+                        let way = if cut.direction == Direction::Forward { 1. } else { -1. };
+                        let tool = tool(ends(beyond, cut.direction))?;
+                        let wall = bodies.first_wall(&tool.shape, frame.origin, frame.normal.map(|c| c * way));
+                        let Some(end) = wall.map_err(kernel)? else { return Err(removes_nothing(feature)) };
+                        // shortcut: ends flat, just behind the furthest point of the wall; follow the wall if
+                        // something else ever stands that close behind a curved one.
+                        ends(end + 1e-3, cut.direction)
+                    }
+                };
+                bodies.cut(feature, &tool((from, to))?)?;
+                bodies.extrusions.insert(name, Extrusion { profiles: profiles.to_vec(), from, to });
+                match &cut.depth {
+                    CutDepth::Distance(_) => format!("{} mm deep", rounded(to - from)),
+                    CutDepth::Through => "through".to_string(),
+                    CutDepth::ThroughNext => "through the first wall".to_string(),
                 }
-                let distance = values.positive("the distance", &e.distance)?;
-                let from = if e.symmetric { -distance / 2. } else { 0. };
-                let op = extrude(profile, from, from + distance).map_err(kernel)?;
-                let names = after(&op.history, name, &[], &[], Some(profile));
-                solid = Some(Solid { shape: op.shape, names });
-                extrusions.insert(name, Extrusion { profile: profile.clone(), middle: from + distance / 2. });
-                format!("{distance} mm")
+            }
+            FeatureKind::Revolve(r) => {
+                let profiles = find_sketch(&sketches, &r.profile.name, &r.profile.span)?;
+                let (origin, axis) = axis_in(&profiles[0].frame, r)?;
+                let degrees = r.angle.as_ref().map_or(Ok(360.), |a| values.positive("the angle", a))?;
+                if degrees > 360. {
+                    let message = format!("the angle is at most 360 degrees, it is {degrees}");
+                    let span = r.angle.as_ref().map_or(feature.span.clone(), |a| a.span.clone());
+                    return Err(Diagnostic::new("E0203", message, span));
+                }
+                let solid = sweep(feature, profiles, |p| revolve(p, origin, axis, degrees.to_radians()))?;
+                bodies.join(feature, solid, &r.body)?;
+                format!("{degrees} degrees")
+            }
+            FeatureKind::Combine(combine) => {
+                bodies.combine(feature, combine)?;
+                let tools: Vec<_> = combine.tools.iter().map(|t| t.name.as_str()).collect();
+                let (tools, target) = (tools.join(", "), &combine.target.name);
+                match combine.op {
+                    CombineOp::Union => format!("{target} + {tools}"),
+                    CombineOp::Subtract => format!("{target} - {tools}"),
+                    CombineOp::Intersect => format!("common to {target}, {tools}"),
+                }
             }
             FeatureKind::Fillet { edges, radius } => {
                 let size = values.positive("the radius", radius)?;
-                let current = need_solid(&mut solid, feature)?;
-                let count = current.blend(
-                    name,
+                let count = bodies.blend(
+                    feature,
                     edges,
                     |shape, edges| shape.fillet(edges, size),
                     |e| blend_error("radius", size, radius, e),
@@ -92,9 +169,8 @@ pub fn build(part: &Part) -> Result<Build, Diagnostic> {
             }
             FeatureKind::Chamfer { edges, distance } => {
                 let size = values.positive("the distance", distance)?;
-                let current = need_solid(&mut solid, feature)?;
-                let count = current.blend(
-                    name,
+                let count = bodies.blend(
+                    feature,
                     edges,
                     |shape, edges| shape.chamfer(edges, size),
                     |e| blend_error("distance", size, distance, e),
@@ -102,59 +178,120 @@ pub fn build(part: &Part) -> Result<Build, Diagnostic> {
                 format!("{count} edge(s), {size} mm")
             }
             FeatureKind::Hole(hole) => {
-                let current = need_solid(&mut solid, feature)?;
-                find_face(&current.names, &hole.face)?;
-                let [low, high] = current.shape.bounds().map_err(kernel)?;
-                // Longer than any path through the body.
-                let depth = (0..3).map(|i| high[i] - low[i]).sum();
-                let cylinders = hole
-                    .at
-                    .iter()
-                    .map(|at| hole_cylinder(&hole.face, &extrusions, values.point(at)?, hole.diameter / 2., depth))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let op = current.shape.drill(&cylinders).map_err(kernel)?;
-                for (i, at) in hole.at.iter().enumerate() {
-                    if !op.history.contains(&FaceOrigin::Tool(i)) {
-                        let span = at[0].span.start..at[1].span.end;
-                        return Err(Diagnostic::new("E0502", format!("hole {} removes no material", i + 1), span)
-                            .with_hint("positions are measured from the middle of the segment and of the width"));
-                    }
-                }
-                let names = after(&op.history, name, &current.names, &[], None);
-                *current = Solid { shape: op.shape, names };
-                format!("{} hole(s) {}, d {} through", hole.at.len(), hole.size, hole.diameter)
+                let depth = hole.depth.as_ref().map(|d| values.positive("the depth", d)).transpose()?;
+                let count = bodies.drill(feature, hole, depth, &values)?;
+                let depth = depth.map_or("through".to_string(), |d| format!("x {d} mm"));
+                let head = hole.countersink.map_or(String::new(), |d| format!(", countersunk d {d}"));
+                format!("{count} hole(s) {}, d {} {depth}{head}", hole.size, hole.diameter)
+            }
+            FeatureKind::Shell(shell) => {
+                let thickness = values.positive("the thickness", &shell.thickness)?;
+                bodies.shell(feature, shell, thickness)?;
+                format!("walls of {thickness} mm, {} open face(s)", shell.open_faces.len())
             }
         };
-        let volume = solid.as_ref().map_or(Ok(0.), |s| s.shape.volume()).map_err(kernel)?;
-        features.push(FeatureReport { name: name.to_string(), detail, volume_change: volume - before });
+        let volume = bodies.volume().map_err(kernel)?;
+        features.push(FeatureReport {
+            name: name.to_string(),
+            detail,
+            volume_change: volume - before,
+            sketch: defined,
+        });
     }
+    finish(part, bodies, features, end_of_part)
+}
 
-    let Some(Solid { shape, names }) = solid else {
+/// Meshes and measures the finished bodies.
+fn finish(part: &Part, bodies: Bodies, features: Vec<FeatureReport>, end_of_part: Span) -> Result<Build, Diagnostic> {
+    let kernel = |e: KernelError| Diagnostic::new("E0501", format!("geometry kernel: {e}"), end_of_part.clone());
+    let mut whole: Option<Shape> = None;
+    let mut mesh = Mesh::default();
+    let (mut built, mut face_names, mut edges) = (Vec::new(), Vec::new(), Vec::new());
+    for Body { name, solid } in bodies.list {
+        // Each body is meshed alone: two bodies side by side are closed one by one, not together.
+        let own = solid.shape.tessellate(MESH_DEFLECTION, MESH_ANGLE).map_err(kernel)?;
+        if !own.is_watertight() {
+            let message = format!("the mesh of `{name}` is not closed: it cannot be printed");
+            return Err(Diagnostic::new("E0504", message, end_of_part));
+        }
+        let (point, face, triangle) = (mesh.positions.len() as u32, face_names.len(), mesh.triangles.len());
+        mesh.positions.extend(own.positions);
+        mesh.triangles.extend(own.triangles.iter().map(|t| t.map(|p| p + point)));
+        mesh.triangle_faces.extend(own.triangle_faces.iter().map(|f| f + face as u32));
+        mesh.edge_lines.extend(own.edge_lines.iter().map(|line| line.iter().map(|p| p + point).collect()));
+        edges.extend(solid.shape.edges().map_err(kernel)?.iter().map(|e| e.map(|f| f + face)));
+        face_names.extend(solid.names);
+        built.push(BuiltBody { name, triangles: triangle..mesh.triangles.len() });
+        whole = Some(match whole {
+            None => solid.shape,
+            Some(others) => others.group(&solid.shape).map_err(kernel)?,
+        });
+    }
+    let Some(shape) = whole else {
         return Err(Diagnostic::new("E0503", "the part has no volume: it needs an `extrude`", end_of_part));
     };
-    let kernel = |e: KernelError| Diagnostic::new("E0501", format!("geometry kernel: {e}"), end_of_part.clone());
-    let mesh = shape.tessellate(MESH_DEFLECTION, MESH_ANGLE).map_err(kernel)?;
-    if !mesh.is_watertight() {
-        return Err(Diagnostic::new("E0504", "the mesh of the part is not closed: it cannot be printed", end_of_part));
-    }
     let report = Report {
         part: part.name.clone(),
         material: part.material.clone(),
         volume: shape.volume().map_err(kernel)?,
         bounds: shape.bounds().map_err(kernel)?,
         features,
-        faces: names.len(),
+        bodies: built.iter().map(|b| b.name.clone()).collect(),
+        pieces: shape.solids().map_err(kernel)?,
+        faces: face_names.len(),
         triangles: mesh.triangles.len(),
     };
-    let edges = shape.edges().map_err(kernel)?;
-    Ok(Build { shape, mesh, face_names: names, edges, report })
+    Ok(Build { shape, bodies: built, mesh, face_names, edges, report })
 }
 
-fn need_solid<'a>(solid: &'a mut Option<Solid>, feature: &Feature) -> Result<&'a mut Solid, Diagnostic> {
-    solid.as_mut().ok_or_else(|| {
-        let message = format!("`{}` needs a volume: put it after an `extrude`", feature.name);
-        Diagnostic::new("E0503", message, feature.span.clone())
-    })
+fn find_sketch<'a>(
+    sketches: &'a HashMap<&str, Vec<Profile>>,
+    name: &str,
+    span: &Span,
+) -> Result<&'a [Profile], Diagnostic> {
+    sketches
+        .get(name)
+        .map(Vec::as_slice)
+        .ok_or_else(|| Diagnostic::new("E0201", format!("there is no sketch `{name}` above"), span.clone()))
+}
+
+/// Ends of an extrusion along the sketch normal.
+fn ends(distance: f64, direction: Direction) -> (f64, f64) {
+    match direction {
+        Direction::Forward => (0., distance),
+        Direction::Backward => (-distance, 0.),
+        Direction::Symmetric => (-distance / 2., distance / 2.),
+    }
+}
+
+/// For the report: a sum of decimal lengths may end with 0.0000000001.
+fn rounded(length: f64) -> f64 {
+    (length * 1e6).round() / 1e6
+}
+
+fn dot(a: Point3, b: Point3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Origin and direction of the axis in the frame of the sketch.
+fn axis_in(frame: &Frame, revolve: &Revolve) -> Result<(Point2, Point2), Diagnostic> {
+    let axis = match revolve.axis {
+        Axis::X => [1., 0., 0.],
+        Axis::Y => [0., 1., 0.],
+        Axis::Z => [0., 0., 1.],
+    };
+    if dot(axis, frame.normal).abs() > 1e-9 || dot(frame.origin, frame.normal).abs() > 1e-7 {
+        let message = format!("the axis {:?} is not in the plane of the sketch", revolve.axis);
+        return Err(Diagnostic::new("E0508", message, revolve.axis_span.clone())
+            .with_hint("it goes through the origin of the part"));
+    }
+    let origin = [-dot(frame.origin, frame.x), -dot(frame.origin, frame.y)];
+    Ok((origin, [dot(axis, frame.x), dot(axis, frame.y)]))
+}
+
+fn removes_nothing(feature: &Feature) -> Diagnostic {
+    Diagnostic::new("E0502", format!("`{}` removes no material", feature.name), feature.span.clone())
+        .with_hint("a cut goes against the normal of its sketch; `direction: reverse` turns it around")
 }
 
 fn kernel_error(feature: &Feature, e: KernelError) -> Diagnostic {
@@ -166,56 +303,509 @@ fn blend_error(what: &str, size: f64, expr: &Expr, e: KernelError) -> Diagnostic
     Diagnostic::new("E0505", message, expr.span.clone()).with_hint(format!("try a smaller {what}"))
 }
 
-impl Solid {
+/// One solid per profile, all in one shape.
+fn sweep(
+    feature: &Feature,
+    profiles: &[Profile],
+    make: impl Fn(&Profile) -> Result<OpResult, KernelError>,
+) -> Result<Solid, Diagnostic> {
+    let kernel = |e: KernelError| kernel_error(feature, e);
+    let mut all: Option<Solid> = None;
+    for profile in profiles {
+        let op = make(profile).map_err(kernel)?;
+        let names = after(&op.history, &feature.name, &[], &[], Some(profile));
+        all = Some(match all {
+            None => Solid { shape: op.shape, names },
+            Some(others) => {
+                // Apart in the sketch, but two surfaces turned around an axis may meet.
+                if others.shape.fuse(&op.shape).map_err(kernel)?.0 != Contact::Apart {
+                    let message = "the solids made from the surfaces of this sketch touch or overlap";
+                    return Err(Diagnostic::new("E0507", message, feature.span.clone()));
+                }
+                let shape = others.shape.group(&op.shape).map_err(kernel)?;
+                Solid { shape, names: [others.names, names].concat() }
+            }
+        });
+    }
+    all.ok_or_else(|| Diagnostic::new("E0303", "the sketch encloses no surface", feature.span.clone()))
+}
+
+impl Bodies<'_> {
+    fn volume(&self) -> Result<f64, KernelError> {
+        self.list.iter().map(|b| b.solid.shape.volume()).sum()
+    }
+
+    fn needed(&self, feature: &Feature) -> Result<(), Diagnostic> {
+        if self.list.is_empty() {
+            let message = format!("`{}` needs a volume: put it after an `extrude`", feature.name);
+            return Err(Diagnostic::new("E0503", message, feature.span.clone()));
+        }
+        Ok(())
+    }
+
+    fn find(&self, body: &Reference) -> Result<usize, Diagnostic> {
+        self.list.iter().position(|b| b.name == body.name).ok_or_else(|| {
+            let known: Vec<_> = self.list.iter().map(|b| b.name.as_str()).collect();
+            Diagnostic::new("E0410", format!("there is no body `{}` at this point", body.name), body.span.clone())
+                .with_hint(format!("bodies: {}", known.join(", ")))
+        })
+    }
+
+    /// The body that has this face.
+    fn with_face(&self, query: &FaceQuery) -> Result<usize, Diagnostic> {
+        if let Some(body) = self.list.iter().position(|b| b.solid.names.contains(&query.name)) {
+            return Ok(body);
+        }
+        let all: Vec<_> = self.list.iter().flat_map(|b| b.solid.names.iter().cloned()).collect();
+        find_face(&all, query) // no body has it: always the error
+    }
+
+    fn with_edges(&self, query: &EdgeQuery) -> Result<usize, Diagnostic> {
+        let span = query.span.clone();
+        match &query.kind {
+            EdgeQueryKind::Between(face, _) | EdgeQueryKind::AllOf(face) => {
+                self.with_face(&FaceQuery { name: face.clone(), span })
+            }
+            EdgeQueryKind::Intersection(feature) => {
+                let new = |name| self.merges.get(feature).is_some_and(|m| m.iter().any(|[_, new]| new.contains(name)));
+                self.list
+                    .iter()
+                    .position(|b| b.solid.names.iter().any(new))
+                    .ok_or_else(|| Diagnostic::new("E0403", format!("`{feature}` was not merged with anything"), span))
+            }
+        }
+    }
+
+    fn add(&mut self, feature: &Feature, name: &str, solid: Solid) -> Result<(), Diagnostic> {
+        if self.list.iter().any(|b| b.name == name) {
+            let message = format!("there is already a body `{name}`");
+            return Err(Diagnostic::new("E0106", message, feature.span.clone()));
+        }
+        self.list.push(Body { name: name.to_string(), solid });
+        Ok(())
+    }
+
+    /// Puts new matter where `choice` says.
+    fn join(&mut self, feature: &Feature, solid: Solid, choice: &BodyChoice) -> Result<(), Diagnostic> {
+        let touched = match choice {
+            BodyChoice::New(name) => return self.add(feature, name.as_ref().unwrap_or(&feature.name), solid),
+            BodyChoice::Existing(body) => {
+                let index = self.find(body)?;
+                if self.meet(feature, index, &solid.shape, &feature.name, &body.span)?.is_none() {
+                    return Err(apart(&feature.name, body));
+                }
+                vec![index]
+            }
+            BodyChoice::Auto => {
+                let mut touched = Vec::new();
+                for index in 0..self.list.len() {
+                    if self.meet(feature, index, &solid.shape, &feature.name, &feature.span)?.is_some() {
+                        touched.push(index);
+                    }
+                }
+                touched
+            }
+        };
+        let Some((&home, others)) = touched.split_first() else {
+            return self.add(feature, &feature.name, solid);
+        };
+        let sides = touched.iter().map(|i| [self.list[*i].solid.names.clone(), solid.names.clone()]).collect();
+        self.merges.insert(feature.name.clone(), sides);
+        self.absorb(feature, home, solid, &feature.name, &feature.span)?;
+        for index in others.iter().rev() {
+            let other = self.list.remove(*index);
+            self.absorb(feature, home, other.solid, &other.name, &feature.span)?;
+        }
+        Ok(())
+    }
+
+    /// The union of a body and a shape, `None` when they are apart.
+    fn meet(
+        &self,
+        feature: &Feature,
+        index: usize,
+        shape: &Shape,
+        what: &str,
+        span: &Span,
+    ) -> Result<Option<OpResult>, Diagnostic> {
+        let body = &self.list[index];
+        let (contact, op) = body.solid.shape.fuse(shape).map_err(|e| kernel_error(feature, e))?;
+        match contact {
+            Contact::Apart => Ok(None),
+            Contact::Joined => Ok(Some(op)),
+            Contact::Edge => {
+                let message = format!(
+                    "`{what}` and body `{}` touch only along an edge or at a point: this cannot be made in one piece",
+                    body.name
+                );
+                Err(Diagnostic::new("E0412", message, span.clone())
+                    .with_hint("move one of them by at least 0.1 mm, so that they overlap or share a face"))
+            }
+        }
+    }
+
+    /// Merges a solid into a body; false when they are apart.
+    fn absorb(
+        &mut self,
+        feature: &Feature,
+        index: usize,
+        solid: Solid,
+        what: &str,
+        span: &Span,
+    ) -> Result<bool, Diagnostic> {
+        let Some(op) = self.meet(feature, index, &solid.shape, what, span)? else { return Ok(false) };
+        self.list[index].solid.become_result(feature, op, &solid.names);
+        Ok(true)
+    }
+
+    fn combine(&mut self, feature: &Feature, combine: &Combine) -> Result<(), Diagnostic> {
+        self.needed(feature)?;
+        for tool in &combine.tools {
+            let index = self.find(tool)?;
+            if tool.name == combine.target.name {
+                let message = format!("`{}` cannot be combined with itself", tool.name);
+                return Err(Diagnostic::new("E0410", message, tool.span.clone()));
+            }
+            let solid = self.list.remove(index).solid;
+            let target = self.find(&combine.target)?;
+            let body = &mut self.list[target].solid;
+            let sides = [body.names.clone(), solid.names.clone()];
+            self.merges.entry(feature.name.clone()).or_default().push(sides);
+            match combine.op {
+                CombineOp::Union => {
+                    if !self.absorb(feature, target, solid, &tool.name, &tool.span)? {
+                        return Err(apart(&tool.name, &combine.target));
+                    }
+                }
+                CombineOp::Subtract => {
+                    if !body.cut(feature, &solid)? {
+                        let message = format!("`{}` removes nothing from `{}`", tool.name, combine.target.name);
+                        return Err(Diagnostic::new("E0502", message, tool.span.clone()));
+                    }
+                }
+                CombineOp::Intersect => {
+                    let op = body.shape.common(&solid.shape).map_err(|e| {
+                        let message = format!("`{}` and `{}` have nothing in common", tool.name, combine.target.name);
+                        Diagnostic::new("E0411", format!("{message} ({e})"), tool.span.clone())
+                    })?;
+                    body.become_result(feature, op, &solid.names);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn shell(&mut self, feature: &Feature, shell: &Shell, thickness: f64) -> Result<(), Diagnostic> {
+        self.needed(feature)?;
+        let index = self.with_face(&shell.open_faces[0])?;
+        let Some(only) = &shell.only else {
+            self.list[index].solid = self.list[index].solid.shell(feature, shell, thickness)?;
+            return Ok(());
+        };
+        // Hollow the extrusion alone, as it was made; what that removes from it is then removed from the body.
+        let Some(Extrusion { profiles, from, to }) = self.extrusions.get(only.name.as_str()) else {
+            let message = format!("there is no extrusion `{}` above", only.name);
+            return Err(Diagnostic::new("E0201", message, only.span.clone()));
+        };
+        let alone = Feature { name: only.name.clone(), ..feature.clone() };
+        let mut inside = sweep(&alone, profiles, |p| extrude(p, *from, *to))?;
+        let walls = inside.shell(feature, shell, thickness)?;
+        inside.cut(feature, &walls)?;
+        if self.list[index].solid.cut(feature, &inside)? { Ok(()) } else { Err(removes_nothing(feature)) }
+    }
+
+    /// Drills screw holes. Returns their number.
+    fn drill(
+        &mut self,
+        feature: &Feature,
+        hole: &Hole,
+        depth: Option<f64>,
+        values: &Values,
+    ) -> Result<usize, Diagnostic> {
+        self.needed(feature)?;
+        let kernel = |e: KernelError| kernel_error(feature, e);
+        let (index, [on_face, normal]) = self.plane(&hole.face)?;
+        // Position of each hole, and where the text gives it.
+        let spots: Vec<(Point3, Span)> = match &hole.at {
+            HolePositions::Points(points) => {
+                let (origin, u, v) = self.hole_axes(&hole.face.name, on_face, normal);
+                let spot = |at: &ExprPoint| {
+                    let [a, b] = values.point(at)?;
+                    let point = std::array::from_fn(|i| origin[i] + a * u[i] + b * v[i]);
+                    Ok((point, at[0].span.start..at[1].span.end))
+                };
+                points.iter().map(spot).collect::<Result<_, _>>()?
+            }
+            HolePositions::CentersOf(face) => {
+                let extrusion = self.extrusions.get(face.name.feature.as_str());
+                let (Some(extrusion), FaceRole::Start | FaceRole::End) = (extrusion, &face.name.role) else {
+                    let message = format!("`{}` has no centres: it is not the end of an extrusion", face.name);
+                    return Err(Diagnostic::new("E0405", message, face.span.clone()));
+                };
+                let center = |profile: &Profile| {
+                    let [x, y] = centroid(profile);
+                    let point = profile.frame.point(x, y, 0.);
+                    // Brought onto the drilled face.
+                    let height = dot(point, normal) - dot(on_face, normal);
+                    (std::array::from_fn(|i| point[i] - height * normal[i]), face.span.clone())
+                };
+                extrusion.profiles.iter().map(center).collect()
+            }
+        };
+        let solid = &mut self.list[index].solid;
+        let [low, high] = solid.shape.bounds().map_err(kernel)?;
+        // Without a depth, longer than any path through the body.
+        let height = depth.unwrap_or_else(|| (0..3).map(|i| high[i] - low[i]).sum());
+        let direction = normal.map(|c| -c);
+        let radius = hole.diameter / 2.;
+        let cylinders: Vec<_> =
+            spots.iter().map(|(base, _)| Cylinder { base: *base, direction, radius, height }).collect();
+        let op = solid.shape.drill(&cylinders).map_err(kernel)?;
+        for (i, (_, span)) in spots.iter().enumerate() {
+            if !op.history.contains(&FaceOrigin::Tool(i)) {
+                let message = format!("hole {} removes no material", i + 1);
+                return Err(Diagnostic::new("E0502", message, span.clone())
+                    .with_hint("see where positions are measured from in the rules of the language"));
+            }
+        }
+        let mut names = after(&op.history, &feature.name, &solid.names, &[], None);
+        for (face, origin) in op.history.iter().enumerate() {
+            if let FaceOrigin::Tool(i) = *origin
+                && op.shape.plane(face).map_err(kernel)?.is_some()
+            {
+                names[face].role = FaceRole::Floor(i);
+            }
+        }
+        *solid = Solid { shape: op.shape, names };
+        if let Some(head) = hole.countersink {
+            solid.countersink(feature, &hole.face.name, (head - hole.diameter) / 2.)?;
+        }
+        Ok(spots.len())
+    }
+
+    /// Origin and axes of the positions on a flat face, in the part. They come from the sketch behind the face, or
+    /// from its plane alone: never from its outline, which other features change.
+    fn hole_axes(&self, face: &FaceName, on_face: Point3, normal: Point3) -> (Point3, Point3, Point3) {
+        if let Some(extrusion) = self.extrusions.get(face.feature.as_str()) {
+            let frame = &extrusion.profiles[0].frame;
+            let segments = || extrusion.profiles.iter().flat_map(Profile::contours).flatten();
+            match &face.role {
+                FaceRole::Start => return (frame.point(0., 0., extrusion.from), frame.x, frame.y),
+                FaceRole::End => return (frame.point(0., 0., extrusion.to), frame.x, frame.y),
+                FaceRole::Side(name) => {
+                    if let Some(Segment { start, end, .. }) = segments().find(|s| s.name == *name) {
+                        let delta = [end[0] - start[0], end[1] - start[1]];
+                        let length = delta[0].hypot(delta[1]);
+                        let middle = [(start[0] + end[0]) / 2., (start[1] + end[1]) / 2.];
+                        let origin = frame.point(middle[0], middle[1], (extrusion.from + extrusion.to) / 2.);
+                        return (origin, frame.direction(delta.map(|d| d / length)), frame.normal);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Any other flat face: the point nearest to the origin of the part, u level, v upwards (X and Y when the face
+        // itself is level). On a face square to an axis, these are the axes of the sketch plane parallel to it.
+        let origin = normal.map(|c| c * dot(on_face, normal));
+        let [x, y, z] = normal;
+        let level = x.hypot(y);
+        if level < 1e-9 {
+            return (origin, [1., 0., 0.], [0., 1., 0.]);
+        }
+        let mut u = [-y / level, x / level, 0.];
+        if u[0] + u[1] < -1e-9 || ((u[0] + u[1]).abs() <= 1e-9 && u[0] < 0.) {
+            u = u.map(|c| -c);
+        }
+        (origin, u, [-x * z / level, -y * z / level, level])
+    }
+
+    /// Removes a solid from every body.
+    fn cut(&mut self, feature: &Feature, tool: &Solid) -> Result<(), Diagnostic> {
+        let mut found = false;
+        for body in &mut self.list {
+            found |= body.solid.cut(feature, tool)?;
+        }
+        if found { Ok(()) } else { Err(removes_nothing(feature)) }
+    }
+
+    /// Far enough from this point to be outside of every body, in any direction.
+    fn reach(&self, from: Point3) -> Result<f64, KernelError> {
+        let mut reach = 0f64;
+        for body in &self.list {
+            let [low, high] = body.solid.shape.bounds()?;
+            reach = reach.max((0..3).map(|i| (low[i] - from[i]).abs().max((high[i] - from[i]).abs())).sum());
+        }
+        Ok(reach + 1.)
+    }
+
+    /// Distance to the back of the first wall in the way of a tool.
+    fn first_wall(&self, tool: &Shape, from: Point3, direction: Point3) -> Result<Option<f64>, KernelError> {
+        let mut first: Option<[f64; 2]> = None;
+        for body in &self.list {
+            if let Some(wall) = body.solid.shape.first_wall(tool, from, direction)?
+                && first.is_none_or(|f| wall[0] < f[0])
+            {
+                first = Some(wall);
+            }
+        }
+        Ok(first.map(|wall| wall[1]))
+    }
+
+    /// Ends of an extrusion that stops at the plane of a face.
+    fn up_to(&self, face: &FaceQuery, frame: &Frame) -> Result<(f64, f64), Diagnostic> {
+        let (_, [point, normal]) = self.plane(face)?;
+        let height = dot(point, frame.normal) - dot(frame.origin, frame.normal);
+        if dot(normal, frame.normal).abs() < 1. - 1e-9 || height.abs() < 1e-6 {
+            let what = if height.abs() < 1e-6 { "in the plane of" } else { "not parallel to" };
+            let message = format!("`{}` is {what} the sketch: the extrusion cannot stop there", face.name);
+            return Err(Diagnostic::new("E0406", message, face.span.clone()));
+        }
+        Ok((height.min(0.), height.max(0.)))
+    }
+
+    /// Body, point and outward normal of a flat face. A face cut in several parts still has a single plane.
+    fn plane(&self, face: &FaceQuery) -> Result<(usize, [Point3; 2]), Diagnostic> {
+        let error = |code, message: String| Diagnostic::new(code, message, face.span.clone());
+        let index = self.with_face(face)?;
+        let Solid { shape, names } = &self.list[index].solid;
+        let mut found: Option<[Point3; 2]> = None;
+        for f in (0..names.len()).filter(|f| names[*f] == face.name) {
+            let plane = shape.plane(f).map_err(|e| error("E0501", format!("geometry kernel: {e}")))?;
+            let Some([point, normal]) = plane else {
+                return Err(error("E0405", format!("`{}` is not flat", face.name)));
+            };
+            if found.is_some_and(|[p, n]| dot(n, normal) < 1. - 1e-9 || (dot(p, n) - dot(point, n)).abs() > 1e-6) {
+                return Err(error("E0402", format!("`{}` names faces in different planes", face.name)));
+            }
+            found = Some([point, normal]);
+        }
+        found.map(|plane| (index, plane)).ok_or_else(|| error("E0401", format!("there is no face `{}`", face.name)))
+    }
+
     /// Fillet or chamfer. Returns the number of edges.
     fn blend(
         &mut self,
-        feature: &str,
+        feature: &Feature,
         queries: &[EdgeQuery],
         op: impl Fn(&Shape, &[usize]) -> Result<OpResult, KernelError>,
         error: impl Fn(KernelError) -> Diagnostic,
     ) -> Result<usize, Diagnostic> {
-        let edges = self.shape.edges().map_err(&error)?;
-        let selected = find_edges(&self.names, &edges, queries)?;
-        let result = op(&self.shape, &selected).map_err(&error)?;
-        let names = after(&result.history, feature, &self.names, &edges, None);
-        *self = Solid { shape: result.shape, names };
-        Ok(selected.len())
+        self.needed(feature)?;
+        let owners = queries.iter().map(|q| self.with_edges(q)).collect::<Result<Vec<_>, _>>()?;
+        let mut count = 0;
+        for (index, Body { solid, .. }) in self.list.iter_mut().enumerate() {
+            let own: Vec<_> =
+                queries.iter().zip(&owners).filter(|(_, o)| **o == index).map(|(q, _)| q.clone()).collect();
+            if own.is_empty() {
+                continue;
+            }
+            let edges = solid.shape.edges().map_err(&error)?;
+            let selected = find_edges(&solid.names, &edges, &own, &self.merges)?;
+            let result = op(&solid.shape, &selected).map_err(&error)?;
+            let names = after(&result.history, &feature.name, &solid.names, &edges, None);
+            *solid = Solid { shape: result.shape, names };
+            count += selected.len();
+        }
+        Ok(count)
     }
 }
 
-/// Position of a hole on the side face of an extrusion. The frame comes from the sketch segment, not from the face
-/// as it is now, so a fillet on the side does not move the holes: u from the middle of the segment, along it;
-/// v from the middle of the extrusion, along the sketch normal.
-fn hole_cylinder(
-    face: &FaceQuery,
-    extrusions: &HashMap<&str, Extrusion>,
-    [u, v]: Point2,
-    radius: f64,
-    height: f64,
-) -> Result<Cylinder, Diagnostic> {
-    let side = match &face.name.role {
-        FaceRole::Side(segment) => extrusions
-            .get(face.name.feature.as_str())
-            .and_then(|e| Some((e, e.profile.segments.iter().find(|s| s.name == *segment)?))),
-        _ => None,
-    };
-    let Some((extrusion, segment)) = side.filter(|(_, s)| s.curve == Curve::Line) else {
-        let message = format!("holes on `{}` are not supported yet, only on a flat `name.side(segment)`", face.name);
-        return Err(Diagnostic::new("E0103", message, face.span.clone()));
-    };
-    let delta = [segment.end[0] - segment.start[0], segment.end[1] - segment.start[1]];
-    let length = delta[0].hypot(delta[1]);
-    let along = [delta[0] / length, delta[1] / length];
-    // Matter is on the left of a counter-clockwise contour.
-    let turn = extrusion.profile.signed_area().signum();
-    let inward = [-along[1] * turn, along[0] * turn];
-    let middle = [(segment.start[0] + segment.end[0]) / 2., (segment.start[1] + segment.end[1]) / 2.];
-    let frame = &extrusion.profile.frame;
-    Ok(Cylinder {
-        base: frame.point(middle[0] + u * along[0], middle[1] + u * along[1], extrusion.middle + v),
-        direction: frame.direction(inward),
-        radius,
-        height,
-    })
+fn apart(what: &str, body: &Reference) -> Diagnostic {
+    Diagnostic::new("E0411", format!("`{what}` does not touch body `{}`", body.name), body.span.clone())
+        .with_hint("they must overlap or share a face")
 }
+
+impl Solid {
+    /// Takes the result of an operation with another solid, whose faces have these names.
+    fn become_result(&mut self, feature: &Feature, op: OpResult, other: &[FaceName]) {
+        let names = after(&op.history, &feature.name, &[&self.names[..], other].concat(), &[], None);
+        *self = Solid { shape: op.shape, names };
+    }
+
+    fn shell(&self, feature: &Feature, shell: &Shell, thickness: f64) -> Result<Solid, Diagnostic> {
+        let kernel = |e: KernelError| kernel_error(feature, e);
+        if self.shape.solids().map_err(kernel)? > 1 {
+            let message = "this body is in several separate pieces: only one piece can be hollowed at a time";
+            return Err(Diagnostic::new("E0506", message, feature.span.clone()));
+        }
+        let open = shell.open_faces.iter().map(|f| find_face(&self.names, f)).collect::<Result<Vec<_>, _>>()?;
+        let op = self.shape.shell(&open, thickness).map_err(|e| {
+            let message = format!("walls of {thickness} mm do not fit in this body ({e})");
+            Diagnostic::new("E0506", message, shell.thickness.span.clone()).with_hint("try a smaller thickness")
+        })?;
+        let names = after(&op.history, &feature.name, &self.names, &[], None);
+        Ok(Solid { shape: op.shape, names })
+    }
+
+    /// Widens the mouth of the holes of `feature` on this face into a 90 degree cone, which is a chamfer.
+    fn countersink(&mut self, feature: &Feature, face: &FaceName, size: f64) -> Result<(), Diagnostic> {
+        let kernel = |e: KernelError| kernel_error(feature, e);
+        let edges = self.shape.edges().map_err(kernel)?;
+        let is_bore = |f: usize| {
+            let name = &self.names[f];
+            name.feature == feature.name && matches!(name.role, FaceRole::Bore(_))
+        };
+        let is_mouth =
+            |[a, b]: [usize; 2]| (self.names[a] == *face && is_bore(b)) || (self.names[b] == *face && is_bore(a));
+        let mouths: Vec<_> = (0..edges.len()).filter(|e| is_mouth(edges[*e])).collect();
+        let op = self.shape.chamfer(&mouths, size).map_err(|e| {
+            let message = format!("a countersink {size} mm deep does not fit here ({e})");
+            Diagnostic::new("E0505", message, feature.span.clone())
+                .with_hint("it needs a wall thicker than that, and a flat face all around the hole")
+        })?;
+        let names = after(&op.history, &feature.name, &self.names, &edges, None);
+        *self = Solid { shape: op.shape, names };
+        Ok(())
+    }
+
+    /// Removes a solid; false when there was nothing to remove.
+    fn cut(&mut self, feature: &Feature, tool: &Solid) -> Result<bool, Diagnostic> {
+        let kernel = |e: KernelError| kernel_error(feature, e);
+        let op = self.shape.cut(&tool.shape).map_err(kernel)?;
+        let before = self.shape.volume().map_err(kernel)?;
+        // Volumes are only exact to about 12 digits.
+        if before - op.shape.volume().map_err(kernel)? < before * 1e-10 {
+            return Ok(false);
+        }
+        self.become_result(feature, op, &tool.names);
+        Ok(true)
+    }
+}
+
+/// Centre of the surface of a profile.
+fn centroid(profile: &Profile) -> Point2 {
+    let (mut area, mut moment) = (0., [0.; 2]);
+    for (i, contour) in profile.contours().enumerate() {
+        // Contours turn either way: count the outer one as positive and the holes as negative.
+        let sign = signed_area(contour).signum() * if i == 0 { 1. } else { -1. };
+        area += sign * signed_area(contour);
+        let own = first_moment(contour);
+        moment = [moment[0] + sign * own[0], moment[1] + sign * own[1]];
+    }
+    moment.map(|m| m / area)
+}
+
+/// Integral of the position over the surface inside a contour, signed like [`signed_area`].
+fn first_moment(contour: &[Segment]) -> Point2 {
+    let mut moment = [0.; 2];
+    for s in contour {
+        // Triangle from the origin to the chord, plus what is between the chord and the arc.
+        let chord = (s.start[0] * s.end[1] - s.end[0] * s.start[1]) / 2.;
+        for i in 0..2 {
+            moment[i] += chord * (s.start[i] + s.end[i]) / 3.;
+        }
+        if let Curve::Arc { center, sweep } = s.curve {
+            let [x, y] = [s.start[0] - center[0], s.start[1] - center[1]];
+            let bulge = (x * x + y * y) * (sweep - sweep.sin()) / 2.;
+            let (sin, cos) = (sweep / 2.).sin_cos();
+            // Towards the middle of the arc.
+            let out = 2. / 3. * (x * x + y * y) * sin.powi(3);
+            moment[0] += bulge * center[0] + out * (x * cos - y * sin);
+            moment[1] += bulge * center[1] + out * (x * sin + y * cos);
+        }
+    }
+    moment
+}
+
+#[cfg(test)]
+mod tests;

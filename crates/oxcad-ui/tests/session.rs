@@ -183,14 +183,30 @@ fn saving_keeps_links_and_permissions() {
 #[test]
 fn a_file_oxcad_cannot_read_yet_is_opened_with_a_reason() {
     let folder = Folder::new("planned");
-    let text = include_str!("../../../examples/box.part");
-    fs::write(folder.part(), text).unwrap();
+    let text = BRACKET.replace("units: mm", "units: inch");
+    fs::write(folder.part(), &text).unwrap();
     let mut session = Session::new(|| {});
     session.open(&folder.part()).unwrap();
     assert!(session.build_error.is_some() && session.scene.is_none() && !session.is_rebuilding());
     session.edit(Target::Params);
     assert!(session.editing.is_none());
     assert_eq!(folder.text(), text);
+}
+
+#[test]
+fn a_part_that_uses_another_one() {
+    let folder = Folder::new("uses");
+    fs::write(folder.0.join("other.part"), "part \"O\" { params { leg = 60 } }").unwrap();
+    let start = BRACKET.find("params {").unwrap();
+    let text = format!("{}use \"other.part\" as o\n{}", &BRACKET[..start], &BRACKET[start..]);
+    fs::write(folder.part(), text.replace("leg = 50", "leg = o.leg")).unwrap();
+    let mut session = opened(&folder);
+    let bounds = session.scene.as_ref().unwrap().report.bounds;
+    assert!((0..3).any(|i| (bounds[1][i] - bounds[0][i] - 60.).abs() < 1e-6), "{bounds:?}");
+    // The value of the other part is not offered to be changed from here.
+    session.edit(Target::Params);
+    session.enter(Slot::Param("leg".into()), 70.);
+    assert_eq!(session.editing.as_ref().unwrap().question.as_ref().unwrap().param, None);
 }
 
 #[test]

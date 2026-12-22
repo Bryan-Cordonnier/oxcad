@@ -1,7 +1,7 @@
 //! The open file: its text, what the text means, undo and redo, and saving. The text is the only truth: every change
 //! goes through [`Document::set`], which replaces one value.
 
-use oxcad_lang::{SyntaxKind, load, parse, set_value};
+use oxcad_lang::{SyntaxKind, load_with, parse, set_value};
 use oxcad_model::{Diagnostic, Part, Span};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -29,7 +29,7 @@ impl Document {
         // The real path, so that saving never replaces a link by a file.
         let path = path.canonicalize()?;
         let text = fs::read_to_string(&path)?;
-        Ok(Self { path, saved: text.clone(), part: read(&text), text, undo: Vec::new(), redo: Vec::new() })
+        Ok(Self { saved: text.clone(), part: read(&path, &text), path, text, undo: Vec::new(), redo: Vec::new() })
     }
 
     pub fn path(&self) -> &Path {
@@ -58,9 +58,15 @@ impl Document {
 
     /// Replaces one value. A text that would no longer load is refused. Says whether something changed.
     pub fn set(&mut self, block: &str, name: &str, value: &str) -> Result<bool, Diagnostic> {
-        let text = set_value(&self.text, block, name, value)?;
-        read(&text)?;
+        let text = self.with(block, name, value)?;
         Ok(self.replace(text))
+    }
+
+    /// The text that [`Self::set`] would give.
+    pub fn with(&self, block: &str, name: &str, value: &str) -> Result<String, Diagnostic> {
+        let text = set_value(&self.text, block, name, value)?;
+        read(&self.path, &text)?;
+        Ok(text)
     }
 
     /// Replaces one coordinate of a list of points, `span` being where it is written.
@@ -103,7 +109,7 @@ impl Document {
 
     /// Returns the text we leave.
     fn go_to(&mut self, text: String) -> String {
-        self.part = read(&text);
+        self.part = read(&self.path, &text);
         std::mem::replace(&mut self.text, text)
     }
 
@@ -121,8 +127,10 @@ impl Document {
     }
 }
 
-fn read(text: &str) -> Result<Part, Diagnostic> {
-    load(text).map_err(|errors| errors.into_iter().next().expect("a failed load gives a reason"))
+/// Another part it uses is looked for next to it.
+fn read(path: &Path, text: &str) -> Result<Part, Diagnostic> {
+    let other = |file: &str| fs::read_to_string(path.with_file_name(file)).map_err(|e| e.to_string());
+    load_with(text, &other).map_err(|errors| errors.into_iter().next().expect("a failed load gives a reason"))
 }
 
 /// Writes next to the file then takes its place: a power cut leaves the old file or the new one, never half of it.

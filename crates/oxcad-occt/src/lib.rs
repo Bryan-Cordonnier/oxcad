@@ -4,7 +4,7 @@
 //! valid for the shape they come from.
 
 use cxx::UniquePtr;
-use oxcad_model::{Curve, Cylinder, FaceOrigin, KernelError, Mesh, Point3, Profile, Segment};
+use oxcad_model::{Curve, Cylinder, FaceOrigin, KernelError, Mesh, Point2, Point3, Profile, Segment, signed_area};
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 
@@ -20,6 +20,16 @@ mod ffi {
         /// 0 for a line.
         sweep: f64,
     }
+    struct Contour {
+        /// Number of its segments.
+        count: usize,
+        counter_clockwise: bool,
+    }
+    /// The outer contour, then the holes.
+    struct Outline {
+        segments: Vec<Segment>,
+        contours: Vec<Contour>,
+    }
     struct Tool {
         base: Point,
         direction: Point,
@@ -30,6 +40,7 @@ mod ffi {
         Unknown,
         Kept,
         Edge,
+        Face,
         Segment,
         Start,
         End,
@@ -42,9 +53,21 @@ mod ffi {
     struct Output {
         shape: UniquePtr<Shape>,
         origins: Vec<Origin>,
+        /// Some matter holds only by an edge or a point.
+        pinched: bool,
+    }
+    enum Boolean {
+        Fuse,
+        Cut,
+        Common,
     }
     struct EdgeFaces {
         faces: [usize; 2],
+    }
+    struct FacePlane {
+        flat: bool,
+        point: Point,
+        normal: Point,
     }
     struct Triangle {
         points: [u32; 3],
@@ -62,11 +85,18 @@ mod ffi {
     unsafe extern "C++" {
         include!("oxcad-occt/cpp/facade.h");
         type Shape;
-        fn extrude(segments: &[Segment], normal: &Point, sweep: &Point) -> Result<Output>;
+        fn extrude(outline: &Outline, normal: &Point, sweep: &Point) -> Result<Output>;
+        fn revolve(outline: &Outline, normal: &Point, origin: &Point, axis: &Point, angle: f64) -> Result<Output>;
         fn fillet(shape: &Shape, edges: &[usize], radius: f64) -> Result<Output>;
         fn chamfer(shape: &Shape, edges: &[usize], distance: f64) -> Result<Output>;
+        fn shell(shape: &Shape, open: &[usize], thickness: f64) -> Result<Output>;
         fn drill(shape: &Shape, tools: &[Tool]) -> Result<Output>;
+        fn combine(a: &Shape, b: &Shape, kind: Boolean) -> Result<Output>;
+        fn first_wall(shape: &Shape, tool: &Shape, from: &Point, direction: &Point) -> Result<[f64; 2]>;
+        fn group(a: &Shape, b: &Shape) -> Result<UniquePtr<Shape>>;
+        fn solids(shape: &Shape) -> Result<usize>;
         fn edges(shape: &Shape) -> Result<Vec<EdgeFaces>>;
+        fn plane(shape: &Shape, face: usize) -> Result<FacePlane>;
         fn volume(shape: &Shape) -> Result<f64>;
         fn bounds(shape: &Shape) -> Result<[f64; 6]>;
         fn tessellate(shape: &Shape, deflection: f64, angle: f64) -> Result<RawMesh>;
@@ -82,18 +112,36 @@ pub struct OpResult {
     pub history: Vec<FaceOrigin>,
 }
 
+/// How two shapes meet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contact {
+    Apart,
+    /// Only along an edge or at a point: the result cannot be made.
+    Edge,
+    /// They overlap or share a surface.
+    Joined,
+}
+
 fn failed(e: cxx::Exception) -> KernelError {
     KernelError(e.what().to_owned())
 }
 
 fn finish(output: Result<ffi::Output, cxx::Exception>) -> Result<OpResult, KernelError> {
     let output = output.map_err(failed)?;
+    if output.pinched {
+        return Err(KernelError("some matter would hold only by an edge or a point".into()));
+    }
+    Ok(converted(output))
+}
+
+fn converted(output: ffi::Output) -> OpResult {
     let history = output
         .origins
         .iter()
         .map(|o| match o.kind {
             ffi::OriginKind::Kept => FaceOrigin::Kept(o.index),
             ffi::OriginKind::Edge => FaceOrigin::Edge(o.index),
+            ffi::OriginKind::Face => FaceOrigin::Face(o.index),
             ffi::OriginKind::Segment => FaceOrigin::Segment(o.index),
             ffi::OriginKind::Start => FaceOrigin::Start,
             ffi::OriginKind::End => FaceOrigin::End,
@@ -101,7 +149,7 @@ fn finish(output: Result<ffi::Output, cxx::Exception>) -> Result<OpResult, Kerne
             _ => FaceOrigin::Unknown,
         })
         .collect();
-    Ok(OpResult { shape: Shape(output.shape), history })
+    OpResult { shape: Shape(output.shape), history }
 }
 
 /// Largest gap between points that should be the same (mm); OpenCascade uses the same value.
@@ -110,8 +158,8 @@ const TOLERANCE: f64 = 1e-7;
 fn check(profile: &Profile) -> Result<(), KernelError> {
     let error = |s: &Segment, what: &str| Err(KernelError(format!("segment `{}` {what}", s.name)));
     let same = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < TOLERANCE;
-    for (i, s) in profile.segments.iter().enumerate() {
-        if !same(s.end, profile.segments[(i + 1) % profile.segments.len()].start) {
+    for (contour, i, s) in profile.contours().flat_map(|c| c.iter().enumerate().map(move |(i, s)| (c, i, s))) {
+        if !same(s.end, contour[(i + 1) % contour.len()].start) {
             return error(s, "does not end where the next one starts");
         }
         match s.curve {
@@ -129,7 +177,7 @@ fn check(profile: &Profile) -> Result<(), KernelError> {
         }
     }
     // An empty profile has no area either.
-    if profile.signed_area().abs() < TOLERANCE {
+    if profile.contours().any(|c| signed_area(c).abs() < TOLERANCE) {
         return Err(KernelError("the profile encloses no surface".into()));
     }
     Ok(())
@@ -138,21 +186,71 @@ fn check(profile: &Profile) -> Result<(), KernelError> {
 /// Extrudes a closed profile along its frame normal, from height `from` to height `to` (`from < to`).
 pub fn extrude(profile: &Profile, from: f64, to: f64) -> Result<OpResult, KernelError> {
     check(profile)?;
-    let point = |[x, y]: [f64; 2]| ffi::Point { xyz: profile.frame.point(x, y, from) };
-    let segments: Vec<_> = profile
-        .segments
-        .iter()
-        .map(|s| {
-            let (center, sweep) = match s.curve {
-                Curve::Line => (s.start, 0.),
-                Curve::Arc { center, sweep } => (center, sweep.clamp(-TAU, TAU)),
-            };
-            ffi::Segment { start: point(s.start), center: point(center), sweep }
-        })
-        .collect();
     let normal = profile.frame.normal;
     let sweep = normal.map(|c| c * (to - from));
-    finish(ffi::extrude(&segments, &ffi::Point { xyz: normal }, &ffi::Point { xyz: sweep }))
+    finish(ffi::extrude(&outline(profile, from), &ffi::Point { xyz: normal }, &ffi::Point { xyz: sweep }))
+}
+
+/// Turns a closed profile around an axis of its plane, given in frame coordinates, by `angle` radians up to a full
+/// turn, counter-clockwise seen from the tip of the axis. A full turn has no `Start` nor `End` face, and a segment on
+/// the axis gives no face.
+pub fn revolve(profile: &Profile, origin: Point2, axis: Point2, angle: f64) -> Result<OpResult, KernelError> {
+    check(profile)?;
+    if !(angle > 0. && angle < TAU + 1e-9) {
+        return Err(KernelError("the angle must be more than 0 and at most a full turn".into()));
+    }
+    let [low, high] = sides(profile, origin, axis);
+    if low < -TOLERANCE && high > TOLERANCE {
+        return Err(KernelError("the profile crosses the axis".into()));
+    }
+    let point = |xyz| ffi::Point { xyz };
+    finish(ffi::revolve(
+        &outline(profile, 0.),
+        &point(profile.frame.normal),
+        &point(profile.frame.point(origin[0], origin[1], 0.)),
+        &point(profile.frame.direction(axis)),
+        angle,
+    ))
+}
+
+/// Smallest and largest signed distance from the axis to the profile.
+fn sides(profile: &Profile, origin: Point2, axis: Point2) -> [f64; 2] {
+    let length = axis[0].hypot(axis[1]);
+    let across = [-axis[1] / length, axis[0] / length];
+    let distance = |p: Point2| (p[0] - origin[0]) * across[0] + (p[1] - origin[1]) * across[1];
+    let mut range = [f64::INFINITY, f64::NEG_INFINITY];
+    let mut add = |d: f64| range = [range[0].min(d), range[1].max(d)];
+    for s in &profile.segments {
+        add(distance(s.start));
+        if let Curve::Arc { center, sweep } = s.curve {
+            let [x, y] = [s.start[0] - center[0], s.start[1] - center[1]];
+            for side in [1., -1.] {
+                // Angle from the start of the arc to its furthest point on this side, the way the arc turns.
+                let [u, v] = [across[0] * side, across[1] * side];
+                let turn = (x * v - y * u).atan2(x * u + y * v) * sweep.signum();
+                if turn.rem_euclid(TAU) <= sweep.abs() {
+                    add(distance(center) + side * x.hypot(y));
+                }
+            }
+        }
+    }
+    range
+}
+
+fn outline(profile: &Profile, height: f64) -> ffi::Outline {
+    let point = |[x, y]: Point2| ffi::Point { xyz: profile.frame.point(x, y, height) };
+    let segment = |s: &Segment| {
+        let (center, sweep) = match s.curve {
+            Curve::Line => (s.start, 0.),
+            Curve::Arc { center, sweep } => (center, sweep.clamp(-TAU, TAU)),
+        };
+        ffi::Segment { start: point(s.start), center: point(center), sweep }
+    };
+    let contour = |c: &[Segment]| ffi::Contour { count: c.len(), counter_clockwise: signed_area(c) > 0. };
+    ffi::Outline {
+        segments: profile.contours().flatten().map(segment).collect(),
+        contours: profile.contours().map(contour).collect(),
+    }
 }
 
 impl Shape {
@@ -162,6 +260,26 @@ impl Shape {
 
     pub fn chamfer(&self, edges: &[usize], distance: f64) -> Result<OpResult, KernelError> {
         finish(ffi::chamfer(&self.0, edges, distance))
+    }
+
+    /// Hollows the solid, keeping walls of this thickness inside its faces, without the `open` ones.
+    pub fn shell(&self, open: &[usize], thickness: f64) -> Result<OpResult, KernelError> {
+        let op = finish(ffi::shell(&self.0, open, thickness))?;
+        let too_thick = || KernelError("the walls leave no room inside".into());
+        let (before, after) = (self.volume()?, op.shape.volume()?);
+        if !(after > 0. && after < before * (1. - 1e-9)) {
+            return Err(too_thick());
+        }
+        // Walls thicker than half of the shape swap sides: the inside then looks the same way as the outside.
+        for (face, origin) in op.history.iter().enumerate() {
+            if let FaceOrigin::Face(source) = *origin
+                && let (Some([_, n]), Some([_, m])) = (op.shape.plane(face)?, self.plane(source)?)
+                && n[0] * m[0] + n[1] * m[1] + n[2] * m[2] > 0.
+            {
+                return Err(too_thick());
+            }
+        }
+        Ok(op)
     }
 
     /// Removes cylinders.
@@ -178,9 +296,57 @@ impl Shape {
         finish(ffi::drill(&self.0, &tools))
     }
 
+    /// Both shapes in one, and how they met. In the history of `fuse`, `cut` and `common`, the faces of `other` are
+    /// numbered after those of `self`. Coplanar faces are not merged, so that each keeps its name.
+    pub fn fuse(&self, other: &Shape) -> Result<(Contact, OpResult), KernelError> {
+        let output = ffi::combine(&self.0, &other.0, ffi::Boolean::Fuse).map_err(failed)?;
+        let pinched = output.pinched;
+        let op = converted(output);
+        let contact = if pinched {
+            Contact::Edge
+        } else if op.shape.solids()? < self.solids()? + other.solids()? {
+            Contact::Joined
+        } else {
+            Contact::Apart
+        };
+        Ok((contact, op))
+    }
+
+    /// Removes `other`.
+    pub fn cut(&self, other: &Shape) -> Result<OpResult, KernelError> {
+        finish(ffi::combine(&self.0, &other.0, ffi::Boolean::Cut))
+    }
+
+    /// Keeps what is in both.
+    pub fn common(&self, other: &Shape) -> Result<OpResult, KernelError> {
+        finish(ffi::combine(&self.0, &other.0, ffi::Boolean::Common))
+    }
+
+    /// Where a straight tool enters and leaves the first wall of this shape: distances from `from` along `direction`.
+    pub fn first_wall(&self, tool: &Shape, from: Point3, direction: Point3) -> Result<Option<[f64; 2]>, KernelError> {
+        let wall = ffi::first_wall(&self.0, &tool.0, &ffi::Point { xyz: from }, &ffi::Point { xyz: direction });
+        Ok(Some(wall.map_err(failed)?).filter(|w| w[0].is_finite()))
+    }
+
+    /// Both shapes side by side, untouched. Faces and edges of `other` are numbered after those of `self`.
+    pub fn group(&self, other: &Shape) -> Result<Shape, KernelError> {
+        Ok(Shape(ffi::group(&self.0, &other.0).map_err(failed)?))
+    }
+
+    /// Number of separate solids.
+    pub fn solids(&self) -> Result<usize, KernelError> {
+        ffi::solids(&self.0).map_err(failed)
+    }
+
     /// For each edge, the faces on its two sides (the same face twice on a seam).
     pub fn edges(&self) -> Result<Vec<[usize; 2]>, KernelError> {
         Ok(ffi::edges(&self.0).map_err(failed)?.into_iter().map(|e| e.faces).collect())
+    }
+
+    /// A point and the outward normal of a flat face, `None` for a curved one.
+    pub fn plane(&self, face: usize) -> Result<Option<[Point3; 2]>, KernelError> {
+        let plane = ffi::plane(&self.0, face).map_err(failed)?;
+        Ok(plane.flat.then_some([plane.point.xyz, plane.normal.xyz]))
     }
 
     /// Exact volume in mm3.

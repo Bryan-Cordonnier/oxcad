@@ -1,6 +1,7 @@
 //! Everything the screen says about a part, in words. No internal name, reference or error code gets out of here:
 //! kernel and engine messages are never shown, only translated from their code.
 
+use oxcad_engine::SketchReport;
 use oxcad_lang::{SyntaxKind, SyntaxNode, parse};
 use oxcad_model::*;
 use std::collections::HashMap;
@@ -46,6 +47,8 @@ pub struct Names {
     features: HashMap<String, (&'static str, &'static str, usize)>,
     /// (extrusion, curve) to the rank of the side.
     sides: HashMap<(String, String), usize>,
+    /// Name given to a body, to the feature that creates it.
+    bodies: HashMap<String, String>,
     /// Internal name, then the comment that follows the value, if any.
     params: Vec<(String, Option<String>)>,
 }
@@ -55,14 +58,23 @@ impl Names {
         let mut counts: HashMap<&str, usize> = HashMap::new();
         let mut features = HashMap::new();
         let mut sides = HashMap::new();
+        let mut bodies = HashMap::new();
         for feature in &part.features {
             let (fr, en) = kind(&feature.kind);
             let count = counts.entry(en).or_default();
             *count += 1;
             features.insert(feature.name.clone(), (fr, en, *count));
-            if let FeatureKind::Extrude(extrude) = &feature.kind
-                && let Some(FeatureKind::Sketch(sketch)) =
-                    part.features.iter().find(|f| f.name == extrude.profile).map(|f| &f.kind)
+            let (profile, body) = match &feature.kind {
+                FeatureKind::Extrude(e) => (Some(&e.profile), Some(&e.body)),
+                FeatureKind::Revolve(r) => (Some(&r.profile.name), Some(&r.body)),
+                FeatureKind::Cut(c) => (Some(&c.profile.name), None),
+                _ => (None, None),
+            };
+            if let Some(BodyChoice::New(Some(body))) = body {
+                bodies.insert(body.clone(), feature.name.clone());
+            }
+            if let Some(FeatureKind::Sketch(sketch)) =
+                profile.and_then(|p| part.features.iter().find(|f| f.name == *p)).map(|f| &f.kind)
             {
                 for (i, curve) in sketch.curves.iter().filter(|c| !c.construction).enumerate() {
                     sides.insert((feature.name.clone(), curve.name.clone()), i + 1);
@@ -70,8 +82,10 @@ impl Names {
             }
         }
         let root = parse(text).root;
-        let params = part.params.iter().map(|p| (p.name.clone(), comment_after(&root, &p.value.span))).collect();
-        Self { features, sides, params }
+        // A parameter of another part is not written here: no comment to read.
+        let comment = |p: &Param| comment_after(&root, &p.value.span).filter(|_| !is_from_elsewhere(&p.name));
+        let params = part.params.iter().map(|p| (p.name.clone(), comment(p))).collect();
+        Self { features, sides, bodies, params }
     }
 
     /// "Congé 1"
@@ -80,6 +94,12 @@ impl Names {
             Some((fr, en, rank)) => format!("{} {rank}", lang.t(fr, en)),
             None => lang.t("une fonction absente", "a missing feature").into(),
         }
+    }
+
+    /// "Morceau de Extrusion 1"
+    pub fn body(&self, lang: Lang, name: &str) -> String {
+        let feature = self.bodies.get(name).map_or(name, String::as_str);
+        format!("{} {}", lang.t("Morceau de", "Body of"), self.feature(lang, feature))
     }
 
     // shortcut: the comment is the only human name a parameter has, use a real one when the language gets it.
@@ -108,6 +128,10 @@ impl Names {
             },
             (FaceRole::Bore(i), Lang::Fr) => format!("Perçage {} de {of}", i + 1),
             (FaceRole::Bore(i), Lang::En) => format!("Bore {} of {of}", i + 1),
+            (FaceRole::Floor(i), Lang::Fr) => format!("Fond du trou {} de {of}", i + 1),
+            (FaceRole::Floor(i), Lang::En) => format!("Bottom of hole {} of {of}", i + 1),
+            (FaceRole::Inside(face), Lang::Fr) => format!("{of}, derrière {}", self.face(lang, face)),
+            (FaceRole::Inside(face), Lang::En) => format!("{of}, behind {}", self.face(lang, face)),
             (FaceRole::Blend(a, b), Lang::Fr) => {
                 format!("{of}, entre {} et {}", self.face(lang, a), self.face(lang, b))
             }
@@ -125,6 +149,12 @@ impl Names {
             }
             (EdgeQueryKind::Between(a, b), Lang::En) => {
                 format!("Edge between {} and {}", self.face(lang, a), self.face(lang, b))
+            }
+            (EdgeQueryKind::Intersection(name), Lang::Fr) => {
+                format!("Contour du contact de {}", self.feature(lang, name))
+            }
+            (EdgeQueryKind::Intersection(name), Lang::En) => {
+                format!("Around the contact of {}", self.feature(lang, name))
             }
             (EdgeQueryKind::AllOf(face), Lang::Fr) => format!("Tour de {}", self.face(lang, face)),
             (EdgeQueryKind::AllOf(face), Lang::En) => format!("All around {}", self.face(lang, face)),
@@ -157,6 +187,30 @@ impl Names {
     }
 }
 
+/// `box.wall`: comes from another part, never changed from here.
+pub fn is_from_elsewhere(param: &str) -> bool {
+    param.contains('.')
+}
+
+/// What a sketch still needs, or has too much of.
+pub fn sketch_state(lang: Lang, sketch: &SketchReport) -> String {
+    let missing = match (sketch.freedom, lang) {
+        (0, _) => lang.t("Il ne manque aucune cote.", "No dimension is missing.").to_string(),
+        (1, Lang::Fr) => "Il manque 1 cote.".into(),
+        (n, Lang::Fr) => format!("Il manque {n} cotes."),
+        (1, Lang::En) => "1 dimension is missing.".into(),
+        (n, Lang::En) => format!("{n} dimensions are missing."),
+    };
+    let extra = match (sketch.redundant.len(), lang) {
+        (0, _) => String::new(),
+        (1, Lang::Fr) => " 1 indication est en trop, sans gravité.".into(),
+        (n, Lang::Fr) => format!(" {n} indications sont en trop, sans gravité."),
+        (1, Lang::En) => " 1 indication is not needed, which is harmless.".into(),
+        (n, Lang::En) => format!(" {n} indications are not needed, which is harmless."),
+    };
+    missing + &extra
+}
+
 /// The value of a constraint that has one, and what it measures. Lengths are in mm, the angle in degrees.
 pub fn dimension(constraint: &ConstraintKind) -> Option<(&Expr, &'static str, &'static str)> {
     match constraint {
@@ -178,6 +232,14 @@ fn kind(kind: &FeatureKind) -> (&'static str, &'static str) {
         FeatureKind::Fillet { .. } => ("Congé", "Fillet"),
         FeatureKind::Chamfer { .. } => ("Chanfrein", "Chamfer"),
         FeatureKind::Hole(_) => ("Trous", "Holes"),
+        FeatureKind::Cut(_) => ("Enlèvement", "Cut"),
+        FeatureKind::Revolve(_) => ("Révolution", "Revolution"),
+        FeatureKind::Shell(_) => ("Coque", "Shell"),
+        FeatureKind::Combine(c) => match c.op {
+            CombineOp::Union => ("Fusionner", "Merge"),
+            CombineOp::Subtract => ("Creuser", "Hollow out"),
+            CombineOp::Intersect => ("Garder le commun", "Keep the common part"),
+        },
     }
 }
 
@@ -243,6 +305,10 @@ fn reason(lang: Lang, code: &str) -> &'static str {
             "cette pièce utilise une possibilité qu'Oxcad ne sait pas encore faire.",
             "this part uses something Oxcad cannot do yet.",
         ),
+        "E0107" => lang.t(
+            "la pièce dont celle-ci reprend des cotes est introuvable ou abîmée.",
+            "the part whose dimensions are used here is missing or damaged.",
+        ),
         code if code.starts_with("E01") => lang.t(
             "le fichier de la pièce est abîmé, Oxcad n'arrive pas à le lire.",
             "the file of the part is damaged, Oxcad cannot read it.",
@@ -260,6 +326,9 @@ fn reason(lang: Lang, code: &str) -> &'static str {
             "les traits de l'esquisse ne forment pas un contour simple.",
             "the lines of the sketch do not form a simple outline.",
         ),
+        "E0307" => {
+            lang.t("des cotes de l'esquisse se contredisent.", "dimensions of the sketch contradict each other.")
+        }
         code if code.starts_with("E03") => {
             lang.t("le dessin de l'esquisse ne tient pas.", "the drawing of the sketch does not hold.")
         }
@@ -273,7 +342,16 @@ fn reason(lang: Lang, code: &str) -> &'static str {
             "les deux faces choisies ont plusieurs arêtes en commun, Oxcad ne sait pas laquelle prendre.",
             "the two chosen faces share several edges, Oxcad cannot tell which one to take.",
         ),
-        "E0502" => lang.t("un des trous tombe à côté de la matière.", "one of the holes misses the material."),
+        "E0405" => lang.t("la face choisie n'est pas plate.", "the chosen face is not flat."),
+        "E0406" => lang
+            .t("la face choisie ne peut pas arrêter cette extrusion.", "the chosen face cannot stop this extrusion."),
+        "E0410" => lang.t("le morceau choisi n'existe plus.", "the chosen body no longer exists."),
+        "E0411" => lang.t("les morceaux ne se touchent pas.", "the bodies do not touch."),
+        "E0412" => lang.t(
+            "les morceaux ne se touchent que par une arête ou un point, ça ne tiendrait pas.",
+            "the bodies only touch along an edge or at a point, it would not hold.",
+        ),
+        "E0502" => lang.t("ça tombe à côté de la matière.", "this misses the material."),
         "E0503" => lang.t("il n'y a pas encore de volume à cette étape.", "there is no volume yet at this step."),
         "E0504" => lang.t(
             "la forme obtenue n'est pas fermée, elle ne serait pas imprimable.",
@@ -282,6 +360,9 @@ fn reason(lang: Lang, code: &str) -> &'static str {
         "E0505" => {
             lang.t("cette cote est trop grande pour ces arêtes.", "this dimension is too large for these edges.")
         }
+        "E0506" => lang.t("cette épaisseur est trop grande.", "this thickness is too large."),
+        "E0507" => lang.t("des formes de l'esquisse se touchent.", "shapes of the sketch touch each other."),
+        "E0508" => lang.t("l'axe n'est pas dans le plan de l'esquisse.", "the axis is not in the plane of the sketch."),
         _ => lang.t("cette forme ne peut pas être calculée.", "this shape cannot be computed."),
     }
 }

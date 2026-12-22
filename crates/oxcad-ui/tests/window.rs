@@ -34,6 +34,42 @@ const PLATE: &str = r#"part "Plate" {
     extrude base_block { profile: outline, distance: 4 }
 }
 "#;
+/// Every other kind of function. The quarter of a ring is a body of its own until the last one.
+const SHAPES: &str = r#"part "Shapes" {
+    params { h_box = 20 }
+    sketch outline {
+        plane: XY
+        path {
+            start (-30, -20)
+            line front to (30, -20)
+            line right to (30, 20)
+            line back to (-30, 20)
+            line left close
+        }
+    }
+    extrude box_block { profile: outline, distance: h_box }
+    shell hollow { open_faces: [box_block.end], thickness: 2 }
+    sketch post_spot { plane: XY circle ring { center: (10, 0), diameter: 8 } }
+    extrude post_up { profile: post_spot, up_to: box_block.end }
+    sketch port_spot { plane: XZ circle disc { center: (0, 10), diameter: 6 } }
+    cut port { profile: port_spot, depth: through }
+    hole pin { face: box_block.side(left), at: [(12, 0)], size: M3, fit: tap, depth: 1.5 }
+    hole insert_top { face: post_up.end, at: centers_of(post_up.end), size: M3, fit: heat_insert }
+    sketch knob_half {
+        plane: XZ
+        path {
+            start (20, -5)
+            line low to (28, -5)
+            line outer to (28, 0)
+            line high to (20, 0)
+            line inner close
+        }
+    }
+    revolve knob { profile: knob_half, axis: Z, angle: 40, body: new "knob_body" }
+    combine all_in { op: union, target: box_block, tools: [knob_body] }
+    fillet root { edges: intersection_edges(all_in), radius: 0.5 }
+}
+"#;
 const SIZE: [f32; 2] = [1280., 800.];
 
 struct Window {
@@ -246,6 +282,53 @@ fn a_dimension_of_a_sketch() {
 }
 
 #[test]
+fn the_other_functions() {
+    let mut w = Window::new("shapes", SHAPES);
+    let error = w.harness.state().session.build_error.clone();
+    assert!(error.is_none(), "{error:?}");
+    w.capture("22-shapes");
+    for (function, field, value, before, after) in [
+        ("Coque 1", "Épaisseur", "3", "thickness: 2", "thickness: 3"),
+        ("Révolution 1", "Angle", "60", "angle: 40", "angle: 60"),
+        ("Trous 1", "Profondeur", "1", "depth: 1.5", "depth: 1"),
+    ] {
+        w.double_click(function);
+        w.type_in(field, value);
+        w.harness.key_press(Key::Enter);
+        w.settle();
+        assert_eq!(w.text(), SHAPES.replace(before, after));
+        w.click("✖ Annuler");
+        assert_eq!(w.text(), SHAPES);
+    }
+    w.double_click("Trous 2");
+    w.capture("23-insert");
+
+    let end = SHAPES.find("    combine").unwrap();
+    let w = Window::new("pieces", &(SHAPES[..end].to_string() + "}\n"));
+    assert!(w.words().iter().any(|t| t == "La pièce est en 2 morceaux séparés."), "{:?}", w.words());
+}
+
+/// What a sketch still needs is said without a technical word.
+#[test]
+fn missing_dimensions() {
+    let missing = PLATE.replace("            wide: length(bottom, 40)\n", "");
+    let extra = PLATE.replace("flat: horizontal(bottom)", "flat: horizontal(bottom)\n again: horizontal(bottom)");
+    for (i, (text, words)) in [
+        (PLATE, "Il ne manque aucune cote."),
+        (&missing, "Il manque 1 cote."),
+        (&extra, "Il ne manque aucune cote. 1 indication est en trop, sans gravité."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut w = Window::new(&format!("missing-{i}"), text);
+        w.double_click("Esquisse 1");
+        assert!(w.words().iter().any(|t| t == words), "{:?}", w.words());
+        w.capture(&format!("3{i}-missing"));
+    }
+}
+
+#[test]
 fn a_file_changed_elsewhere_asks() {
     let mut w = Window::new("elsewhere", BRACKET);
     let theirs = BRACKET.replace("w = 30", "w = 31");
@@ -288,6 +371,7 @@ fn nothing_internal_on_the_screen() {
     let cases = [
         BRACKET,
         PLATE,
+        SHAPES,
         &PLATE.replace("length(bottom, 40)", "length(bottom, 0)"),
         &wrong_radius,
         &wrong_hole,
@@ -315,13 +399,15 @@ fn nothing_internal_on_the_screen() {
         w.capture(&format!("1{i}-words"));
     }
     // Every face and edge, in words too.
-    let w = Window::new("faces", BRACKET);
-    let scene = w.harness.state().session.scene.clone().unwrap();
-    for lang in [Lang::Fr, Lang::En] {
-        let faces = scene.face_names.iter().map(|f| scene.names.face(lang, f));
-        let edges = scene.edge_queries.iter().flatten().map(|e| scene.names.edge(lang, e));
-        for word in faces.chain(edges) {
-            assert!(!internal(&word, BRACKET), "{word:?}");
+    for text in [BRACKET, SHAPES] {
+        let w = Window::new("faces", text);
+        let scene = w.harness.state().session.scene.clone().unwrap();
+        for lang in [Lang::Fr, Lang::En] {
+            let faces = scene.face_names.iter().map(|f| scene.names.face(lang, f));
+            let edges = scene.edge_queries.iter().flatten().map(|e| scene.names.edge(lang, e));
+            for word in faces.chain(edges) {
+                assert!(!internal(&word, text), "{word:?}");
+            }
         }
     }
 }

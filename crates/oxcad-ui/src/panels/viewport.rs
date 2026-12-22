@@ -147,6 +147,9 @@ fn status(app: &mut App, ui: &mut egui::Ui, scene: Option<&Scene>) {
             if saved {
                 text += lang.t(" · Enregistrée", " · Saved");
             }
+            if scene.report.pieces > 1 {
+                ui.colored_label(ERROR, separate(lang, scene.report.pieces));
+            }
             ui.label(text);
         }
         (None, None) => {}
@@ -155,6 +158,13 @@ fn status(app: &mut App, ui: &mut egui::Ui, scene: Option<&Scene>) {
         card(ui, |ui| unsaved(app, ui, error));
     }
     notice(app, ui);
+}
+
+fn separate(lang: Lang, pieces: usize) -> String {
+    match lang {
+        Lang::Fr => format!("La pièce est en {pieces} morceaux séparés."),
+        Lang::En => format!("The part is in {pieces} separate pieces."),
+    }
 }
 
 /// From bottom to top.

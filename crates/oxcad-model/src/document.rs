@@ -57,6 +57,10 @@ pub enum FeatureKind {
     Fillet { edges: Vec<EdgeQuery>, radius: Expr },
     Chamfer { edges: Vec<EdgeQuery>, distance: Expr },
     Hole(Hole),
+    Cut(Cut),
+    Revolve(Revolve),
+    Combine(Combine),
+    Shell(Shell),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,20 +213,122 @@ pub enum ConstraintKind<V = Expr> {
 pub struct Extrude {
     pub profile: String,
     pub profile_span: Span,
-    pub distance: Expr,
-    /// Half of the distance on each side of the sketch plane.
-    pub symmetric: bool,
+    pub extent: Extent,
+    pub direction: Direction,
+    pub body: BodyChoice,
 }
 
-/// Screw holes through the whole body, starting from `face`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Extent {
+    Distance(Expr),
+    /// To the plane of a flat face parallel to the sketch.
+    UpTo(FaceQuery),
+}
+
+/// Relative to the sketch normal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Forward,
+    Backward,
+    /// Half of the distance on each side of the sketch plane.
+    Symmetric,
+}
+
+/// Something named elsewhere in the text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reference {
+    pub name: String,
+    pub span: Span,
+}
+
+/// Where new matter goes. A body is named after the feature that created it, unless `New` gives a name.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BodyChoice {
+    /// Merged with every body it touches, else a new body.
+    Auto,
+    New(Option<String>),
+    Existing(Reference),
+}
+
+/// An extrusion that removes matter from every body on its way.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cut {
+    pub profile: Reference,
+    pub depth: CutDepth,
+    pub direction: Direction,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CutDepth {
+    Distance(Expr),
+    /// Everything on both sides of the sketch plane; the direction does not matter.
+    Through,
+    /// The first wall met.
+    ThroughNext,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Revolve {
+    pub profile: Reference,
+    /// Goes through the origin of the part and must lie in the sketch plane.
+    pub axis: Axis,
+    pub axis_span: Span,
+    /// Degrees, counter-clockwise around the axis; a full turn when absent.
+    pub angle: Option<Expr>,
+    pub body: BodyChoice,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    X,
+    Y,
+    Z,
+}
+
+/// The tool bodies disappear; the result keeps the name of the target.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Combine {
+    pub op: CombineOp,
+    pub target: Reference,
+    pub tools: Vec<Reference>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CombineOp {
+    Union,
+    Subtract,
+    Intersect,
+}
+
+/// Hollows a body, leaving walls inside its present faces.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shell {
+    pub open_faces: Vec<FaceQuery>,
+    pub thickness: Expr,
+    /// Hollows this extrusion only, as if it was not merged with the rest of its body.
+    pub only: Option<Reference>,
+}
+
+/// Screw holes starting from `face`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hole {
     pub face: FaceQuery,
     /// Positions in the face frame, see docs/CONTRACTS.md.
-    pub at: Vec<ExprPoint>,
+    pub at: HolePositions,
     pub size: String,
     /// Drilled diameter, from the size and fit tables.
     pub diameter: f64,
+    /// `None` goes through the whole body.
+    pub depth: Option<Expr>,
+    /// Diameter of a 90 degree countersink on the face.
+    pub countersink: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HolePositions {
+    Points(Vec<ExprPoint>),
+    /// The centre of each contour of the sketch behind an extrusion end, in sketch order.
+    CentersOf(FaceQuery),
 }
 
 /// A face, designated by what created it. Never by a number.
@@ -245,6 +351,8 @@ pub enum EdgeQueryKind {
     Between(FaceName, FaceName),
     /// `base.edges(start)`: every edge of one face.
     AllOf(FaceName),
+    /// `intersection_edges(merge)`: where the matter merged by this feature meets the rest.
+    Intersection(String),
 }
 
 /// Stable name of a face: the feature that created it, and from what.
@@ -264,6 +372,10 @@ pub enum FaceRole {
     Side(String),
     /// Wall of the hole at this index (from 0) in the `at` list.
     Bore(usize),
+    /// Bottom of that hole when it is blind.
+    Floor(usize),
+    /// Inner face that a shell left behind this face.
+    Inside(Box<FaceName>),
     /// Fillet or chamfer face that replaced the edge between two faces, in alphabetical order.
     Blend(Box<FaceName>, Box<FaceName>),
     /// The kernel gave no origin: cannot be referenced from the text.
@@ -284,6 +396,8 @@ impl fmt::Display for FaceRole {
             FaceRole::End => write!(f, "end"),
             FaceRole::Side(segment) => write!(f, "side({segment})"),
             FaceRole::Bore(index) => write!(f, "bore[{index}]"),
+            FaceRole::Floor(index) => write!(f, "floor[{index}]"),
+            FaceRole::Inside(face) => write!(f, "inside({face})"),
             FaceRole::Blend(a, b) => write!(f, "face(edge_between({a}, {b}))"),
             FaceRole::Unnamed => write!(f, "unnamed"),
         }
@@ -295,6 +409,7 @@ impl fmt::Display for EdgeQueryKind {
         match self {
             EdgeQueryKind::Between(a, b) => write!(f, "edge_between({a}, {b})"),
             EdgeQueryKind::AllOf(face) => write!(f, "{}.edges({})", face.feature, face.role),
+            EdgeQueryKind::Intersection(feature) => write!(f, "intersection_edges({feature})"),
         }
     }
 }
@@ -308,6 +423,37 @@ pub fn clearance_diameter(size: &str) -> Option<f64> {
         "M5" => 5.5,
         "M6" => 6.6,
         "M8" => 9.0,
+        _ => return None,
+    })
+}
+
+/// Drill diameter in mm before tapping a metric coarse thread (nominal diameter minus pitch, ISO 2306).
+pub fn tap_diameter(size: &str) -> Option<f64> {
+    Some(match size {
+        "M2" => 1.6,
+        "M3" => 2.5,
+        "M4" => 3.3,
+        "M5" => 4.2,
+        "M6" => 5.0,
+        "M8" => 6.8,
+        _ => return None,
+    })
+}
+
+/// Diameter and depth in mm of the hole for a heat-set insert.
+// shortcut: only the M3 estimate of the study; complete it with the inserts really used, their makers all differ.
+pub fn heat_insert_hole(size: &str) -> Option<(f64, f64)> {
+    (size == "M3").then_some((4.0, 6.0))
+}
+
+/// Theoretical head diameter in mm of a 90 degree countersunk screw (ISO 10642, which starts at M3).
+pub fn countersink_diameter(size: &str) -> Option<f64> {
+    Some(match size {
+        "M3" => 6.72,
+        "M4" => 8.96,
+        "M5" => 11.2,
+        "M6" => 13.44,
+        "M8" => 17.92,
         _ => return None,
     })
 }

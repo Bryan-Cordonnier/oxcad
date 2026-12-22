@@ -1,37 +1,19 @@
 //! Tree -> [`Part`]: what each block and field means. Everything we do not know is an error, never ignored.
 
-use crate::syntax::{SyntaxKind::*, SyntaxNode, span, tokens};
+use crate::syntax::{SyntaxKind::*, SyntaxNode, lex, span, tokens};
 use oxcad_model::*;
 use std::collections::HashSet;
 
 /// Words of the language study that have no implementation yet, to tell them from typing mistakes.
-pub(crate) const PLANNED: &[&str] = &[
-    "use",
-    "export",
-    "shell",
-    "cut",
-    "combine",
-    "revolve",
-    "pattern",
-    "rect",
-    "circle",
-    "arc",
-    "repeat",
-    "constrain",
-    "body",
-    "up_to",
-    "only_bodies_of",
-    "head",
-    "diameter",
-    "face",
-    "offset",
-    "centers_of",
-    "intersection_edges",
-];
+pub(crate) const PLANNED: &[&str] =
+    &["use", "export", "pattern", "rect", "circle", "arc", "repeat", "constrain", "diameter", "face", "offset"];
 
-pub(crate) fn lower(root: &SyntaxNode) -> Result<Part, Vec<Diagnostic>> {
-    let mut lower = Lower { errors: Vec::new() };
-    let part = lower.root(root);
+/// Gives the text of another file.
+pub(crate) type Read<'a> = &'a dyn Fn(&str) -> Result<String, String>;
+
+pub(crate) fn lower(root: &SyntaxNode, read: Option<Read>) -> Result<Part, Vec<Diagnostic>> {
+    let mut lower = Lower { errors: Vec::new(), used: Vec::new() };
+    let part = lower.root(root, read);
     match part {
         Some(part) if lower.errors.is_empty() => Ok(part),
         _ => Err(lower.errors),
@@ -40,6 +22,8 @@ pub(crate) fn lower(root: &SyntaxNode) -> Result<Part, Vec<Diagnostic>> {
 
 pub(crate) struct Lower {
     errors: Vec<Diagnostic>,
+    /// Names given to other parts by `use`.
+    used: Vec<String>,
 }
 
 pub(crate) fn node_span(node: &SyntaxNode) -> Span {
@@ -102,7 +86,7 @@ impl Lower {
         }
     }
 
-    fn root(&mut self, root: &SyntaxNode) -> Option<Part> {
+    fn root(&mut self, root: &SyntaxNode, read: Option<Read>) -> Option<Part> {
         let mut children = root.children();
         let block = children.next();
         let Some((block, words)) = block.map(|b| (b.clone(), header(&b))).filter(|(b, words)| {
@@ -125,6 +109,7 @@ impl Lower {
             let word = tokens(&entry).next().map(|t| t.text().to_string()).unwrap_or_default();
             let key = match entry.kind() {
                 Block if word != "params" => header(&entry).get(1).cloned().unwrap_or_default(),
+                Statement if word == "use" => tokens(&entry).last().map(|t| t.text().to_string()).unwrap_or_default(),
                 _ => word.clone(),
             };
             if !key.is_empty() && !seen.insert(key.clone()) {
@@ -137,7 +122,8 @@ impl Lower {
                     }
                 }
                 (Field, "material") => part.material = self.field_value(&entry).and_then(|v| self.word(&v)),
-                (Block, "params") => part.params = self.params(&entry),
+                (Block, "params") => part.params.extend(self.params(&entry)),
+                (Statement, "use") if read.is_some() => part.params.extend(self.use_part(&entry, read)),
                 (Block, _) => part.features.extend(self.feature(&entry, &word)),
                 _ => self.unknown("entry", &word, node_span(&entry)),
             }
@@ -147,6 +133,43 @@ impl Lower {
 
     fn field_value(&mut self, field: &SyntaxNode) -> Option<SyntaxNode> {
         field.first_child()
+    }
+
+    /// `use "box.part" as box`: the parameters of that part, already evaluated, named `box.wall`.
+    fn use_part(&mut self, entry: &SyntaxNode, read: Option<Read>) -> Vec<Param> {
+        let span = node_span(entry);
+        let words: Vec<_> = tokens(entry).map(|t| t.text().to_string()).collect();
+        let file = entry.first_child().filter(|v| v.kind() == Literal && v.text().to_string().starts_with('"'));
+        let (Some(file), [_, word, alias], Some(read)) = (file, words.as_slice(), read) else {
+            self.error("E0104", "write `use \"file.part\" as name`", span);
+            return Vec::new();
+        };
+        if word != "as" {
+            self.error("E0104", "write `use \"file.part\" as name`", span);
+            return Vec::new();
+        }
+        self.used.push(alias.clone());
+        let file = file.text().to_string();
+        let file = file.trim_matches('"');
+        let params = read(file).and_then(|text| {
+            let render = |e: &Diagnostic| e.render(file, &text);
+            // shortcut: a used part cannot itself use another one, so there is no loop to detect.
+            let part = crate::load(&text).map_err(|errors| errors.first().map(render).unwrap_or_default())?;
+            let values = Values::new(&part.params).map_err(|e| render(&e))?;
+            let number = |p: Param| {
+                let kind = ExprKind::Param(p.name.clone());
+                let value = values.eval(&Expr { kind, ..p.value }).map_err(|e| render(&e))?;
+                Ok(Param {
+                    name: format!("{alias}.{}", p.name),
+                    value: Expr { kind: ExprKind::Number(value), span: span.clone() },
+                })
+            };
+            part.params.into_iter().map(number).collect::<Result<Vec<_>, String>>()
+        });
+        params.unwrap_or_else(|e| {
+            self.error("E0107", format!("cannot use `{file}`: {e}"), span);
+            Vec::new()
+        })
     }
 
     fn params(&mut self, block: &SyntaxNode) -> Vec<Param> {
@@ -169,7 +192,10 @@ impl Lower {
 
     fn feature(&mut self, block: &SyntaxNode, keyword: &str) -> Option<Feature> {
         let head = header_span(block);
-        if !matches!(keyword, "sketch" | "extrude" | "fillet" | "chamfer" | "hole") {
+        if !matches!(
+            keyword,
+            "sketch" | "extrude" | "fillet" | "chamfer" | "hole" | "combine" | "cut" | "revolve" | "shell"
+        ) {
             self.unknown("feature", keyword, head);
             return None;
         }
@@ -182,6 +208,17 @@ impl Lower {
         let kind = match keyword {
             "sketch" => self.sketch(block, &mut fields).map(FeatureKind::Sketch),
             "extrude" => self.extrude(&mut fields).map(FeatureKind::Extrude),
+            "cut" => self.cut(&mut fields).map(FeatureKind::Cut),
+            "shell" => {
+                let open_faces = self.required(&mut fields, "open_faces").and_then(|v| self.list(&v, Self::face));
+                let thickness = self.required(&mut fields, "thickness").and_then(|v| self.expr(&v));
+                let only = self.optional(&mut fields, "only_bodies_of").map(|v| self.reference(&v));
+                let only = if let Some(only) = only { Some(only?) } else { None };
+                let shell = open_faces.zip(thickness);
+                shell.map(|(open_faces, thickness)| FeatureKind::Shell(Shell { open_faces, thickness, only }))
+            }
+            "revolve" => self.revolve(&mut fields).map(FeatureKind::Revolve),
+            "combine" => self.combine(&mut fields).map(FeatureKind::Combine),
             "hole" => self.hole(&mut fields).map(FeatureKind::Hole),
             "fillet" => {
                 let edges = self.required(&mut fields, "edges").and_then(|v| self.edges(&v));
@@ -255,60 +292,224 @@ impl Lower {
 
     fn extrude(&mut self, fields: &mut Fields) -> Option<Extrude> {
         let profile = self.required(fields, "profile");
-        let symmetric = match self.optional(fields, "direction") {
-            Some(value) => self.only("direction", &value, "symmetric").is_some(),
-            None => false,
-        };
-        // `up_to` replaces `distance`: it is reported as unsupported, not as a missing distance.
-        let distance = if fields.fields.iter().any(|f| f.0 == "up_to") {
-            None
-        } else {
-            self.required(fields, "distance").and_then(|v| self.expr(&v))
+        let body = self.body_choice(fields);
+        // `up_to` replaces `distance` and `direction`, which are then unknown fields.
+        let (extent, direction) = match self.optional(fields, "up_to") {
+            Some(face) => (self.face(&face).map(Extent::UpTo), Some(Direction::Forward)),
+            None => {
+                let direction = self.direction(fields, [Direction::Forward, Direction::Backward]);
+                let distance = self.required(fields, "distance").and_then(|v| self.expr(&v));
+                (distance.map(Extent::Distance), direction)
+            }
         };
         let profile = profile?;
         let profile_span = node_span(&profile);
-        Some(Extrude { profile: self.word(&profile)?, profile_span, distance: distance?, symmetric })
+        let profile = self.word(&profile)?;
+        Some(Extrude { profile, profile_span, extent: extent?, direction: direction?, body: body? })
+    }
+
+    fn cut(&mut self, fields: &mut Fields) -> Option<Cut> {
+        let profile = self.required(fields, "profile").and_then(|v| self.reference(&v));
+        let depth = self.required(fields, "depth").and_then(|v| match v.text().to_string().as_str() {
+            "through" => Some(CutDepth::Through),
+            "through_next" => Some(CutDepth::ThroughNext),
+            _ => self.expr(&v).map(CutDepth::Distance),
+        });
+        let given = fields.fields.iter().find(|f| f.0 == "direction").map(|f| f.1.clone());
+        // Into the matter when the sketch is on a face.
+        let direction = self.direction(fields, [Direction::Backward, Direction::Forward])?;
+        match (&depth, given) {
+            (Some(CutDepth::Through), Some(span)) => {
+                self.error("E0104", "`depth: through` cuts on both sides: it takes no `direction`", span);
+            }
+            (Some(CutDepth::ThroughNext), Some(span)) if direction == Direction::Symmetric => {
+                self.error("E0105", "`depth: through_next` goes one way only", span);
+            }
+            _ => {}
+        }
+        Some(Cut { profile: profile?, depth: depth?, direction })
+    }
+
+    fn revolve(&mut self, fields: &mut Fields) -> Option<Revolve> {
+        let profile = self.required(fields, "profile").and_then(|v| self.reference(&v));
+        let axis = self.required(fields, "axis").and_then(|v| {
+            let axis = match v.text().to_string().as_str() {
+                "X" => Axis::X,
+                "Y" => Axis::Y,
+                "Z" => Axis::Z,
+                other => {
+                    let message = format!("expected the axis `X`, `Y` or `Z`, found `{other}`");
+                    self.error("E0105", message, node_span(&v));
+                    return None;
+                }
+            };
+            Some((axis, node_span(&v)))
+        });
+        let angle = self.optional(fields, "angle").map(|v| self.expr(&v));
+        let body = self.body_choice(fields);
+        let (axis, axis_span) = axis?;
+        let angle = match angle {
+            Some(angle) => Some(angle?),
+            None => None,
+        };
+        Some(Revolve { profile: profile?, axis, axis_span, angle, body: body? })
+    }
+
+    /// `usual` when nothing is written, then `reverse`.
+    fn direction(&mut self, fields: &mut Fields, [usual, reverse]: [Direction; 2]) -> Option<Direction> {
+        let Some(value) = self.optional(fields, "direction") else { return Some(usual) };
+        match value.text().to_string().as_str() {
+            "symmetric" => Some(Direction::Symmetric),
+            "reverse" => Some(reverse),
+            other => {
+                let message = format!("expected `symmetric` or `reverse`, found `{other}`");
+                self.error("E0105", message, node_span(&value));
+                None
+            }
+        }
+    }
+
+    /// `auto` (or nothing), `new`, `new "name"`, or the name of a body.
+    fn body_choice(&mut self, fields: &mut Fields) -> Option<BodyChoice> {
+        let Some(value) = self.optional(fields, "body") else { return Some(BodyChoice::Auto) };
+        if value.kind() == New {
+            let name = tokens(&value).last()?.text().trim_matches('"').to_string();
+            // `target:` and `tools:` could not write another name.
+            if lex(&name).iter().map(|t| t.0).ne([Ident]) {
+                let message = "the name of a body is a single word of letters, digits and `_`";
+                self.error("E0105", message, node_span(&value));
+                return None;
+            }
+            return Some(BodyChoice::New(Some(name)));
+        }
+        let body = self.reference(&value)?;
+        Some(match body.name.as_str() {
+            "auto" => BodyChoice::Auto,
+            "new" => BodyChoice::New(None),
+            _ => BodyChoice::Existing(body),
+        })
+    }
+
+    fn reference(&mut self, node: &SyntaxNode) -> Option<Reference> {
+        Some(Reference { name: self.word(node)?, span: node_span(node) })
+    }
+
+    /// `[a, b]`, at least one.
+    fn list<T>(&mut self, node: &SyntaxNode, item: impl Fn(&mut Self, &SyntaxNode) -> Option<T>) -> Option<Vec<T>> {
+        if node.kind() == List && node.first_child().is_some() {
+            return node.children().map(|n| item(self, &n)).collect();
+        }
+        self.error("E0105", format!("expected a list `[a, b]`, found `{}`", node.text()), node_span(node));
+        None
+    }
+
+    fn combine(&mut self, fields: &mut Fields) -> Option<Combine> {
+        let op = self.required(fields, "op").and_then(|v| match v.text().to_string().as_str() {
+            "union" => Some(CombineOp::Union),
+            "subtract" => Some(CombineOp::Subtract),
+            "intersect" => Some(CombineOp::Intersect),
+            other => {
+                let message = format!("expected `union`, `subtract` or `intersect`, found `{other}`");
+                self.error("E0105", message, node_span(&v));
+                None
+            }
+        });
+        let target = self.required(fields, "target").and_then(|v| self.reference(&v));
+        let tools = self.required(fields, "tools").and_then(|v| self.list(&v, Self::reference));
+        Some(Combine { op: op?, target: target?, tools: tools? })
     }
 
     fn hole(&mut self, fields: &mut Fields) -> Option<Hole> {
         let face = self.required(fields, "face").and_then(|v| self.face(&v));
         let at = self.required(fields, "at").and_then(|v| {
-            if v.kind() == List {
-                return v.children().map(|p| self.point(&p)).collect::<Option<Vec<_>>>();
+            if v.kind() == Call
+                && let [callee, face] = v.children().collect::<Vec<_>>().as_slice()
+                && callee.text() == "centers_of"
+            {
+                return self.face(face).map(HolePositions::CentersOf);
             }
-            self.error("E0103", "only a list of points `[(u, v), ...]` is supported here yet", node_span(&v));
-            None
+            if v.kind() == Member {
+                let message = format!("`{}`: reading positions from another part is not supported yet", v.text());
+                self.error("E0103", message, node_span(&v));
+                return None;
+            }
+            self.list(&v, Self::point).map(HolePositions::Points)
         });
-        let size = self.required(fields, "size");
+        let size = self.required(fields, "size").map(|v| (v.text().to_string(), node_span(&v)));
         let fit = self.required(fields, "fit");
         let depth = self.optional(fields, "depth");
-        // Another fit may not need a depth (inserts have their own): report the fit alone.
-        self.only("fit", &fit?, "clearance")?;
-        let Some(depth) = depth else {
-            self.error("E0104", "`hole` needs a field `depth`", fields.owner_span.clone());
+        let head = self.optional(fields, "head").map(|v| self.only("head", &v, "countersunk"));
+        let (size, size_span) = size?;
+        let fit = fit?;
+        let sized = match fit.text().to_string().as_str() {
+            "clearance" => clearance_diameter(&size).map(|d| (d, None)),
+            "tap" => tap_diameter(&size).map(|d| (d, None)),
+            "heat_insert" => heat_insert_hole(&size).map(|(d, depth)| (d, Some(depth))),
+            other => {
+                let message = format!("expected `clearance`, `tap` or `heat_insert`, found `{other}`");
+                self.error("E0105", message, node_span(&fit));
+                return None;
+            }
+        };
+        let Some((diameter, usual_depth)) = sized else {
+            let message = format!("unknown screw size `{size}` for `fit: {}`", fit.text());
+            self.error("E0105", message, size_span);
             return None;
         };
-        self.only("depth", &depth, "through")?;
-        let size = size?;
-        let Some(diameter) = clearance_diameter(&size.text().to_string()) else {
-            self.error("E0105", format!("unknown screw size `{}`", size.text()), node_span(&size));
-            return None;
+        let depth = match (depth, usual_depth) {
+            (Some(value), _) if value.text() == "through" => None,
+            (Some(value), _) => Some(self.expr(&value)?),
+            (None, Some(usual)) => Some(Expr { kind: ExprKind::Number(usual), span: node_span(&fit) }),
+            (None, None) => {
+                self.error("E0104", "`hole` needs a field `depth`", fields.owner_span.clone());
+                return None;
+            }
         };
-        Some(Hole { face: face?, at: at?, size: size.text().to_string(), diameter })
+        let countersink = match head {
+            Some(supported) => {
+                supported?;
+                let head = countersink_diameter(&size);
+                if head.is_none() {
+                    self.error("E0105", format!("no countersunk head is known for `{size}`"), size_span);
+                }
+                Some(head?)
+            }
+            None => None,
+        };
+        Some(Hole { face: face?, at: at?, size, diameter, depth, countersink })
     }
 
     fn face(&mut self, node: &SyntaxNode) -> Option<FaceQuery> {
+        // `round.face(edge_between(a, b))`: the face that a fillet or a chamfer put in place of this edge.
+        if let Some((feature, call, args)) = member_call(node)
+            && call == "face"
+            && let [edge] = args.as_slice()
+            && let [callee, a, b] = edge.children().collect::<Vec<_>>().as_slice()
+            && edge.kind() == Call
+            && callee.text() == "edge_between"
+        {
+            let mut sides = [self.face(a)?.name, self.face(b)?.name];
+            sides.sort_by_key(|s| s.to_string());
+            let [a, b] = sides.map(Box::new);
+            return Some(FaceQuery { name: FaceName { feature, role: FaceRole::Blend(a, b) }, span: node_span(node) });
+        }
         let role = match member_call(node) {
             Some((feature, role, args)) => match (role.as_str(), args.as_slice()) {
                 ("start", []) if node.kind() == Member => Some((feature, FaceRole::Start)),
                 ("end", []) if node.kind() == Member => Some((feature, FaceRole::End)),
-                ("side", [segment]) => name_of(segment).map(|s| (feature, FaceRole::Side(s))),
+                // `side(a)`, or `side(r.bottom)` for one side of a sketch rectangle.
+                ("side", [segment]) => {
+                    let name = matches!(segment.kind(), Name | Member).then(|| segment.text().to_string());
+                    name.map(|s| (feature, FaceRole::Side(s)))
+                }
+                ("inside", [face]) => Some((feature, FaceRole::Inside(Box::new(self.face(face)?.name)))),
                 _ => None,
             },
             None => None,
         };
         let Some((feature, role)) = role else {
-            let message = "only the faces `name.start`, `name.end` and `name.side(segment)` are supported yet";
+            let message = "only the faces `name.start`, `name.end`, `name.side(segment)`, \
+                           `name.inside(face)` and `name.face(edge_between(a, b))` are supported yet";
             self.error("E0103", message, node_span(node));
             return None;
         };
@@ -328,6 +529,9 @@ impl Lower {
             let (a, b) = (self.face(&children[1])?, self.face(&children[2])?);
             return Some(vec![EdgeQuery { kind: EdgeQueryKind::Between(a.name, b.name), span }]);
         }
+        if node.kind() == Call && children[0].text() == "intersection_edges" && children.len() == 2 {
+            return Some(vec![EdgeQuery { kind: EdgeQueryKind::Intersection(self.word(&children[1])?), span }]);
+        }
         if let Some((feature, call, args)) = member_call(node)
             && let ("edges", [end]) = (call.as_str(), args.as_slice())
         {
@@ -340,7 +544,8 @@ impl Lower {
                 return Some(vec![EdgeQuery { kind: EdgeQueryKind::AllOf(FaceName { feature, role }), span }]);
             }
         }
-        let message = "only `edge_between(face, face)`, `name.edges(start)` and `name.edges(end)` are supported yet";
+        let message = "only `edge_between(face, face)`, `name.edges(start)`, `name.edges(end)` and \
+                       `intersection_edges(name)` are supported yet";
         self.error("E0103", message, span);
         None
     }
@@ -375,6 +580,9 @@ impl Lower {
                 };
                 let (left, right) = (self.expr(left), self.expr(right));
                 ExprKind::Binary(op, Box::new(left?), Box::new(right?))
+            }
+            (Member, [object]) if self.used.iter().any(|u| *u == object.text().to_string()) => {
+                ExprKind::Param(node.text().to_string())
             }
             (Member, _) => {
                 self.error(

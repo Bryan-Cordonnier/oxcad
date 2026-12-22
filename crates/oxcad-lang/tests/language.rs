@@ -1,4 +1,4 @@
-use oxcad_lang::{load, parse, set_value};
+use oxcad_lang::{load, load_with, parse, set_value};
 use oxcad_model::*;
 
 const BRACKET: &str = include_str!("../../../examples/equerre.part");
@@ -53,7 +53,8 @@ fn bracket_document() {
     let names: Vec<_> = part.features.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["profile", "base", "inner_round", "outer_round", "leg_holes", "wall_holes", "soft_edges"]);
     let FeatureKind::Hole(hole) = &part.features[4].kind else { panic!() };
-    assert_eq!((hole.face.name.to_string().as_str(), hole.at.len(), hole.diameter), ("base.side(c)", 2, 5.5));
+    let HolePositions::Points(at) = &hole.at else { panic!() };
+    assert_eq!((hole.face.name.to_string().as_str(), at.len(), hole.diameter), ("base.side(c)", 2, 5.5));
     let FeatureKind::Chamfer { edges, .. } = &part.features[6].kind else { panic!() };
     assert_eq!(edges.len(), 2);
 }
@@ -75,25 +76,17 @@ fn unsupported_constructs_are_named_with_their_position() {
             BOX,
             &[
                 "error E0103 at x.part:17:9: `rect` is not supported yet",
-                "error E0103 at x.part:30:5: `shell` is not supported yet",
-                "error E0103 at x.part:49:9: `up_to` is not supported yet",
-                "error E0103 at x.part:66:5: `cut` is not supported yet",
+                "error E0103 at x.part:62:16: only the planes XY, XZ and YZ are supported yet",
             ][..],
         ),
         (
             LID,
             &[
                 "error E0103 at x.part:4:5: `use` is not supported yet",
-                "error E0103 at x.part:32:58: `body` is not supported yet",
+                "error E0103 at x.part:14:9: `rect` is not supported yet",
             ],
         ),
-        (
-            SPOOL,
-            &[
-                "error E0103 at x.part:15:55: `body` is not supported yet",
-                "error E0103 at x.part:29:5: `combine` is not supported yet",
-            ],
-        ),
+        (SPOOL, &["error E0103 at x.part:13:9: `rect` is not supported yet"]),
     ] {
         let errors = errors(text);
         assert!(errors.iter().all(|e| e.contains("E0103")), "{errors:#?}");
@@ -113,7 +106,7 @@ fn mistakes_have_a_position() {
         ("line b to", "line a to", "E0106 at x.part:19:13: line `a` is defined twice"),
         ("extrude base", "extrude profile", "E0106 at x.part:27:5: `profile` is defined twice"),
         ("w = 30", "w = 30;", "E0101 at x.part:8:15: expected a field"),
-        ("fit: clearance", "fit: tap", "E0103 at x.part:49:14: `fit: tap` is not supported yet"),
+        ("fit: clearance", "fit: loose", "E0105 at x.part:49:14: expected `clearance`, `tap` or `heat_insert`"),
     ] {
         let text = BRACKET.replacen(from, to, 1);
         assert_ne!(text, BRACKET);
@@ -142,4 +135,28 @@ fn error_range_stops_at_the_value() {
     let text = BRACKET.replace("fit: clearance\n", "fit: a + b   // c\n");
     let error = &load(&text).unwrap_err()[0];
     assert_eq!(&text[error.span.clone()], "a + b");
+}
+
+#[test]
+fn use_reads_the_parameters_of_another_part() {
+    let other = "part \"Box\" { params { wall = 2 \n inner = 10 * wall } }";
+    let text = "part \"Lid\" {\n use \"box.part\" as box\n params { gap = 0.5 \n l = box.inner - 2 * gap }\n}";
+    let read = |file: &str| if file == "box.part" { Ok(other.to_string()) } else { Err("no such file".into()) };
+    let part = load_with(text, &read).unwrap();
+    let values = Values::new(&part.params).unwrap();
+    let value = |name: &str| values.eval(&Expr { kind: ExprKind::Param(name.into()), span: 0..0 }).unwrap();
+    assert_eq!((value("box.inner"), value("l")), (20., 19.));
+    for (from, to, expected) in [
+        ("box.part", "lost.part", "E0107 at x.part:2:2: cannot use `lost.part`: no such file"),
+        ("as box", "box", "E0104 at x.part:2:2: write `use"),
+        ("box.inner", "bax.inner", "E0103 at x.part:4:6"),
+    ] {
+        let text = text.replace(from, to);
+        let errors = load_with(&text, &read).unwrap_err();
+        assert!(errors.iter().any(|e| e.render("x.part", &text).contains(expected)), "{errors:#?}");
+    }
+    // The error of the other file says where it is, and a loop of files ends.
+    let broken = load_with(text, &|_| Ok("part \"Box\" { params { a = b } }".into())).unwrap_err();
+    assert!(broken[0].message.contains("E0201 at box.part:1:27"), "{broken:#?}");
+    assert!(load_with(text, &|_| Ok(text.to_string())).is_err());
 }

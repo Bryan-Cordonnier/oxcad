@@ -2,9 +2,9 @@
 
 use crate::app::{App, ERROR};
 use crate::session::{Slot, Target};
-use crate::words::{Names, dimension, typed_number};
+use crate::words::{Lang, Names, dimension, is_from_elsewhere, sketch_state, typed_number};
 use egui::{self, Align, Button, ComboBox, Grid, Id, Layout, Panel, ScrollArea, TextEdit};
-use oxcad_model::{Constraint, ConstraintKind, EdgeQuery, FeatureKind, clearance_diameter};
+use oxcad_model::*;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(4.);
@@ -66,6 +66,15 @@ fn settings(app: &mut App, ui: &mut egui::Ui, target: &Target) {
         Target::Params => {
             let params = app.session.part().map(|p| p.params.clone()).unwrap_or_default();
             for param in params {
+                if is_from_elsewhere(&param.name) {
+                    let value = app.shown(&Slot::Param(param.name.clone())).unwrap_or_default();
+                    row(
+                        ui,
+                        &names.param(lang, &param.name),
+                        &format!("{value} ({})", lang.t("autre pièce", "other part")),
+                    );
+                    continue;
+                }
                 number(app, ui, &names, &names.param(lang, &param.name), Slot::Param(param.name));
             }
         }
@@ -97,17 +106,56 @@ fn feature(app: &mut App, ui: &mut egui::Ui, names: &Names, name: &str) {
                 let label = format!("{} {} · {}", lang.t("Cote", "Dimension"), i + 1, lang.t(fr, en));
                 number(app, ui, names, &label, Slot::Dimension(name.to_string(), constraint.name.clone()));
             }
+            if let Some(state) = app.session.sketch_report(name) {
+                ui.label(sketch_state(lang, state));
+            }
             ui.weak(lang.t("Le dessin ne se modifie pas encore ici.", "The drawing cannot be changed here yet."));
         }
         FeatureKind::Extrude(extrude) => {
             row(ui, lang.t("Esquisse", "Sketch"), &names.feature(lang, &extrude.profile));
-            number(app, ui, names, lang.t("Longueur", "Length"), field("distance"));
-            let side = if extrude.symmetric {
-                lang.t("Des deux côtés", "Both sides")
-            } else {
-                lang.t("D'un seul côté", "One side")
-            };
-            row(ui, lang.t("Sens", "Direction"), side);
+            match &extrude.extent {
+                Extent::Distance(_) => number(app, ui, names, lang.t("Longueur", "Length"), field("distance")),
+                Extent::UpTo(face) => row(ui, lang.t("Jusqu'à", "Up to"), &names.face(lang, &face.name)),
+            }
+            row(ui, lang.t("Sens", "Direction"), direction(lang, extrude.direction));
+        }
+        FeatureKind::Cut(cut) => {
+            row(ui, lang.t("Esquisse", "Sketch"), &names.feature(lang, &cut.profile.name));
+            let depth = lang.t("Profondeur", "Depth");
+            match cut.depth {
+                CutDepth::Distance(_) => number(app, ui, names, depth, field("depth")),
+                CutDepth::Through => row(ui, depth, lang.t("Traverse tout", "Through all")),
+                CutDepth::ThroughNext => row(ui, depth, lang.t("Première paroi", "First wall")),
+            }
+            if !matches!(cut.depth, CutDepth::Through) {
+                row(ui, lang.t("Sens", "Direction"), direction(lang, cut.direction));
+            }
+        }
+        FeatureKind::Revolve(revolve) => {
+            row(ui, lang.t("Esquisse", "Sketch"), &names.feature(lang, &revolve.profile.name));
+            row(ui, lang.t("Axe", "Axis"), &format!("{:?}", revolve.axis));
+            match revolve.angle {
+                Some(_) => number(app, ui, names, lang.t("Angle", "Angle"), field("angle")),
+                None => row(ui, lang.t("Angle", "Angle"), lang.t("Tour complet", "Full turn")),
+            }
+        }
+        FeatureKind::Shell(shell) => {
+            number(app, ui, names, lang.t("Épaisseur", "Thickness"), field("thickness"));
+            if let Some(only) = &shell.only {
+                row(ui, lang.t("Seulement", "Only"), &names.feature(lang, &only.name));
+            }
+            ui.weak(lang.t("Faces ouvertes", "Open faces"));
+            for face in &shell.open_faces {
+                ui.label(names.face(lang, &face.name));
+            }
+        }
+        FeatureKind::Combine(combine) => {
+            ui.weak(lang.t("Morceau gardé", "Kept body"));
+            ui.label(names.body(lang, &combine.target.name));
+            ui.weak(lang.t("Avec", "With"));
+            for tool in &combine.tools {
+                ui.label(names.body(lang, &tool.name));
+            }
         }
         FeatureKind::Fillet { edges, .. } => {
             number(app, ui, names, lang.t("Rayon", "Radius"), field("radius"));
@@ -123,8 +171,8 @@ fn feature(app: &mut App, ui: &mut egui::Ui, names: &Names, name: &str) {
             ui.horizontal(|ui| {
                 let label = ui.label(lang.t("Vis", "Screw"));
                 let screw = ComboBox::from_id_salt("screw").selected_text(&hole.size).show_ui(ui, |ui| {
-                    for size in
-                        ["M2", "M3", "M4", "M5", "M6", "M8"].into_iter().filter(|s| clearance_diameter(s).is_some())
+                    let sizes = ["M2", "M3", "M4", "M5", "M6", "M8"];
+                    for size in sizes.into_iter().filter(|s| app.session.accepts_hole_size(name, s)).collect::<Vec<_>>()
                     {
                         if ui.selectable_label(hole.size == size, size).clicked() {
                             app.session.set_hole_size(name, size);
@@ -134,15 +182,47 @@ fn feature(app: &mut App, ui: &mut egui::Ui, names: &Names, name: &str) {
                 screw.response.labelled_by(label.id);
                 ui.weak(format!("Ø {} mm", lang.number(hole.diameter)));
             });
+            let depth = lang.t("Profondeur", "Depth");
+            match &hole.depth {
+                None => row(ui, depth, lang.t("Traverse tout", "Through all")),
+                // Comes with the kind of hole, it is not written in the part.
+                Some(Expr { kind: ExprKind::Number(value), span }) if !app.session.is_number_written_at(span) => {
+                    row(ui, depth, &format!("{} mm", lang.number(*value)));
+                }
+                Some(_) => number(app, ui, names, depth, field("depth")),
+            }
             ui.add_space(6.);
-            ui.weak(lang.t("Distances depuis le milieu de la face", "Distances from the middle of the face"));
-            for i in 0..hole.at.len() {
-                ui.strong(format!("{} {}", lang.t("Trou", "Hole"), i + 1));
-                let at = |axis| Slot::HoleAt(name.to_string(), i, axis);
-                number(app, ui, names, lang.t("Le long", "Along"), at(0));
-                number(app, ui, names, lang.t("En travers", "Across"), at(1));
+            match &hole.at {
+                HolePositions::CentersOf(face) => {
+                    ui.weak(lang.t("Au centre de chaque forme de", "At the centre of each shape of"));
+                    ui.label(names.face(lang, &face.name));
+                }
+                HolePositions::Points(points) => {
+                    ui.weak(match hole.face.name.role {
+                        FaceRole::Side(_) => {
+                            lang.t("Distances depuis le milieu de la face", "Distances from the middle of the face")
+                        }
+                        FaceRole::Start | FaceRole::End => lang
+                            .t("Distances depuis l'origine de l'esquisse", "Distances from the origin of the sketch"),
+                        _ => lang.t("Distances depuis l'origine de la pièce", "Distances from the origin of the part"),
+                    });
+                    for i in 0..points.len() {
+                        ui.strong(format!("{} {}", lang.t("Trou", "Hole"), i + 1));
+                        let at = |axis| Slot::HoleAt(name.to_string(), i, axis);
+                        number(app, ui, names, lang.t("Le long", "Along"), at(0));
+                        number(app, ui, names, lang.t("En travers", "Across"), at(1));
+                    }
+                }
             }
         }
+    }
+}
+
+fn direction(lang: Lang, direction: Direction) -> &'static str {
+    match direction {
+        Direction::Symmetric => lang.t("Des deux côtés", "Both sides"),
+        Direction::Forward => lang.t("D'un seul côté", "One side"),
+        Direction::Backward => lang.t("De l'autre côté", "Other side"),
     }
 }
 
@@ -179,6 +259,7 @@ fn number(app: &mut App, ui: &mut egui::Ui, names: &Names, label: &str, slot: Sl
             Some(FeatureKind::Sketch(s)) if s.constraints.iter().any(|c| c.name == *name && angle(c)) => "°",
             _ => "mm",
         },
+        Slot::Field(_, "angle") => "°",
         _ => "mm",
     };
     ui.horizontal(|ui| {
@@ -204,8 +285,8 @@ fn number(app: &mut App, ui: &mut egui::Ui, names: &Names, label: &str, slot: Sl
     let Some(expr) = app.session.expr(&slot) else { return };
     let calculation = names.calculation(lang, expr);
     let linked = match &expr.kind {
-        oxcad_model::ExprKind::Param(_) => Some(lang.t("Suit", "Follows")),
-        oxcad_model::ExprKind::Binary(..) => Some(lang.t("Calculé", "Computed")),
+        ExprKind::Param(_) => Some(lang.t("Suit", "Follows")),
+        ExprKind::Binary(..) => Some(lang.t("Calculé", "Computed")),
         _ => None,
     };
     if let Some(linked) = linked {
@@ -218,8 +299,8 @@ fn number(app: &mut App, ui: &mut egui::Ui, names: &Names, label: &str, slot: Sl
                 if let Some(param) = &question.param {
                     let param = names.param(lang, param);
                     let everywhere = match lang {
-                        crate::words::Lang::Fr => format!("Changer « {param} » partout : {value} {unit}"),
-                        crate::words::Lang::En => format!("Change “{param}” everywhere: {value} {unit}"),
+                        Lang::Fr => format!("Changer « {param} » partout : {value} {unit}"),
+                        Lang::En => format!("Change “{param}” everywhere: {value} {unit}"),
                     };
                     if ui.add(Button::new(everywhere).wrap()).clicked() {
                         app.session.answer(true);

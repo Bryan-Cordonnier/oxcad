@@ -3,13 +3,15 @@
 
 use crate::document::{Document, SaveError, write_atomic};
 use crate::scene::{Scene, Selection};
-use crate::words::{Names, dimension};
+use crate::words::{Names, dimension, is_from_elsewhere};
 use crate::worker::{self, Reply, Request};
+use oxcad_engine::SketchReport;
 use oxcad_model::*;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
+use std::thread::JoinHandle;
 
 /// Where a number is written in the part.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -56,14 +58,26 @@ pub struct Session {
     pub editing: Option<Editing>,
     revision: u64,
     done: u64,
-    requests: Sender<Request>,
+    /// `None` only while closing.
+    requests: Option<Sender<Request>>,
     replies: Receiver<Reply>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Session {
+    /// The kernel crashes when the program ends in the middle of a rebuild.
+    fn drop(&mut self) {
+        self.requests = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl Session {
     /// `wake` is called from another thread when a rebuild ends.
     pub fn new(wake: impl Fn() + Send + 'static) -> Self {
-        let (requests, replies) = worker::start(wake);
+        let (requests, replies, thread) = worker::start(wake);
         Self {
             document: None,
             scene: None,
@@ -73,8 +87,9 @@ impl Session {
             editing: None,
             revision: 0,
             done: 0,
-            requests,
+            requests: Some(requests),
             replies,
+            thread: Some(thread),
         }
     }
 
@@ -142,7 +157,8 @@ impl Session {
             Ok(part) => {
                 let request =
                     Request { revision: self.revision, text: document.text().to_string(), part: part.clone() };
-                self.requests.send(request).expect("the rebuild thread never ends before the window");
+                let requests = self.requests.as_ref().expect("only taken when closing");
+                requests.send(request).expect("the rebuild thread never ends before the window");
             }
             Err(error) => {
                 self.build_error = Some(error.clone());
@@ -235,7 +251,7 @@ impl Session {
             Slot::Field(feature, field) => (feature, *field),
             Slot::HoleAt(feature, hole, axis) => {
                 return match &self.feature(feature)?.kind {
-                    FeatureKind::Hole(h) => h.at.get(*hole)?.get(*axis),
+                    FeatureKind::Hole(Hole { at: HolePositions::Points(at), .. }) => at.get(*hole)?.get(*axis),
                     _ => None,
                 };
             }
@@ -249,7 +265,11 @@ impl Session {
             }
         };
         match (&self.feature(feature)?.kind, field) {
-            (FeatureKind::Extrude(e), "distance") => Some(&e.distance),
+            (FeatureKind::Extrude(Extrude { extent: Extent::Distance(value), .. }), "distance") => Some(value),
+            (FeatureKind::Cut(Cut { depth: CutDepth::Distance(value), .. }), "depth") => Some(value),
+            (FeatureKind::Revolve(revolve), "angle") => revolve.angle.as_ref(),
+            (FeatureKind::Shell(shell), "thickness") => Some(&shell.thickness),
+            (FeatureKind::Hole(hole), "depth") => hole.depth.as_ref(),
             (FeatureKind::Fillet { radius, .. }, "radius") => Some(radius),
             (FeatureKind::Chamfer { distance, .. }, "distance") => Some(distance),
             _ => None,
@@ -269,7 +289,11 @@ impl Session {
             return self.write(&slot, value);
         }
         let param = match &expr.kind {
-            ExprKind::Param(name) if self.expr(&Slot::Param(name.clone())).is_some_and(is_number) => Some(name.clone()),
+            ExprKind::Param(name)
+                if !is_from_elsewhere(name) && self.expr(&Slot::Param(name.clone())).is_some_and(is_number) =>
+            {
+                Some(name.clone())
+            }
             _ => None,
         };
         if let Some(editing) = &mut self.editing {
@@ -298,6 +322,22 @@ impl Session {
             Slot::HoleAt(feature, ..) => document.set_in_list(feature, "at", &span, &value),
         };
         self.finish(result);
+    }
+
+    /// What the last rebuild says of a sketch, when it is about the current text.
+    pub fn sketch_report(&self, name: &str) -> Option<&SketchReport> {
+        let scene = self.scene.as_ref().filter(|_| self.is_up_to_date())?;
+        scene.report.features.iter().find(|f| f.name == name)?.sketch.as_ref()
+    }
+
+    pub fn is_number_written_at(&self, span: &Span) -> bool {
+        let text = self.document.as_ref().and_then(|d| d.text().get(span.clone()));
+        text.is_some_and(|t| t.starts_with(|c: char| c.is_ascii_digit()))
+    }
+
+    /// The kind of hole may not exist for every screw.
+    pub fn accepts_hole_size(&self, feature: &str, size: &str) -> bool {
+        self.document.as_ref().is_some_and(|d| d.with(feature, "size", size).is_ok())
     }
 
     pub fn set_hole_size(&mut self, feature: &str, size: &str) {

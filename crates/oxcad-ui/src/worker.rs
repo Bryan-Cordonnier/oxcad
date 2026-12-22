@@ -5,7 +5,7 @@ use oxcad_model::{Diagnostic, Part};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 pub struct Request {
     pub revision: u64,
@@ -19,10 +19,10 @@ pub struct Reply {
 }
 
 /// `wake` is called after each reply. The thread ends when the sender is dropped.
-pub fn start(wake: impl Fn() + Send + 'static) -> (Sender<Request>, Receiver<Reply>) {
+pub fn start(wake: impl Fn() + Send + 'static) -> (Sender<Request>, Receiver<Reply>, JoinHandle<()>) {
     let (requests, inbox) = channel::<Request>();
     let (outbox, replies) = channel();
-    thread::spawn(move || {
+    let thread = thread::spawn(move || {
         while let Ok(mut request) = inbox.recv() {
             // Only the last text matters.
             while let Ok(newer) = inbox.try_recv() {
@@ -38,5 +38,5 @@ pub fn start(wake: impl Fn() + Send + 'static) -> (Sender<Request>, Receiver<Rep
             wake();
         }
     });
-    (requests, replies)
+    (requests, replies, thread)
 }

@@ -77,9 +77,11 @@ fn exact_arcs_and_circle() {
     close(rebuild(&part(slot)).unwrap().report.volume, 2. * (400. + 25. * PI));
     let disc = "circle c { center: (3, 4), diameter: 10 }";
     close(rebuild(&part(disc)).unwrap().report.volume, 2. * 25. * PI);
-    // Found, but not possible in an extrusion yet.
-    assert!(fails(&part(&format!("circle c {{ center: (20, 5), diameter: 4 }}\n{slot}"))).contains("E0103"));
-    assert!(fails(&part(&format!("{disc}\n circle k {{ center: (30, 4), diameter: 1 }}"))).contains("E0103"));
+    let hole = part(&format!("circle c {{ center: (20, 5), diameter: 4 }}\n{slot}"));
+    close(rebuild(&hole).unwrap().report.volume, 2. * (400. + 25. * PI - 4. * PI));
+    let two = rebuild(&part(&format!("{disc}\n circle k {{ center: (30, 4), diameter: 1 }}"))).unwrap();
+    close(two.report.volume, 2. * 25.25 * PI);
+    assert_eq!((two.report.bodies.len(), two.report.pieces), (1, 2));
     assert!(fails(&part("point p at (0, 0)")).contains("E0303"));
 }
 
@@ -96,4 +98,24 @@ fn sketch_errors_have_a_position() {
         let error = fails(&text);
         assert!(error.contains(expected), "missing {expected} in {error}");
     }
+}
+
+#[test]
+fn the_report_says_how_well_a_sketch_is_defined() {
+    let sketch = |text: &str| rebuild(text).unwrap().report.features[0].clone();
+    let whole = sketch(PLATE).sketch.unwrap();
+    assert_eq!((whole.freedom, whole.redundant.len()), (0, 0));
+    // Without its width, the plate can still stretch.
+    let loose = PLATE.replace("            width: length(top, w)\n", "");
+    assert_eq!(sketch(&loose).sketch.unwrap().freedom, 1);
+    assert!(rebuild(&loose).unwrap().report.to_string().contains("1 degree(s) of freedom left"));
+    // The height is given twice, and agrees.
+    let twice = PLATE.replace("            width:", "            again: distance(p4, o, h)\n            width:");
+    let found = sketch(&twice).sketch.unwrap();
+    assert_eq!((found.freedom, found.redundant.len()), (0, 1));
+    assert!(rebuild(&twice).unwrap().report.to_string().contains(&format!("in excess: {}", found.redundant[0])));
+    // Exact positions leave nothing free, and only sketches are concerned.
+    let b = rebuild(include_str!("../../../examples/equerre.part")).unwrap();
+    assert!(b.report.to_string().contains("closed, 6 segments, fully defined"), "{}", b.report);
+    assert!(b.report.features[1].sketch.is_none());
 }

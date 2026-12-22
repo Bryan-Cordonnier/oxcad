@@ -132,7 +132,7 @@ fn engine_errors_have_a_position() {
         ("face: base.side(c)", "face: base.side(z)", "E0401 at equerre.part:46:15: there is no face `base.side(z)`"),
         ("base.side(c), base.side(d)", "base.side(c), base.side(f)", "E0403 at equerre.part:34:16"),
         ("at: [(0, -8)", "at: [(500, -8)", "E0502 at equerre.part:47:15: hole 1 removes no material"),
-        ("face: base.side(c)", "face: base.end", "E0103 at equerre.part:46:15"),
+        ("face: base.side(c)", "face: base.end", "E0502 at equerre.part:47:15: hole 1 removes no material"),
     ] {
         let text = BRACKET.replacen(from, to, 1);
         assert_ne!(text, BRACKET);
