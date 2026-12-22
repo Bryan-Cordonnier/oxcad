@@ -355,6 +355,14 @@ fn checked(part: &Part, sketch: &str) -> Result<Drawing, Diagnostic> {
         let message = format!("a position is at most {LARGEST} mm from the origin");
         return Err(Diagnostic::new("E0203", message, p.span.clone()).with_limit(LARGEST));
     }
+    let is_huge = |kind: SketchCurveKind<f64>| match kind {
+        SketchCurveKind::Circle { radius, .. } => 2. * radius > LARGEST,
+        _ => false,
+    };
+    if let Some(c) = drawing.sketch.curves.iter().find(|c| is_huge(c.kind)) {
+        let message = format!("a diameter is at most {LARGEST} mm");
+        return Err(Diagnostic::new("E0203", message, c.span.clone()).with_limit(LARGEST));
+    }
     Ok(drawing)
 }
 
@@ -891,9 +899,8 @@ pub fn start(app: &mut App, sketch: &str) {
 
 /// Leaves the sketch, which is already in the part.
 pub fn finish(app: &mut App) {
-    app.commit_typing();
     // A question waits for its answer.
-    if app.session.question().is_none() {
+    if app.commit_typing() && app.session.question().is_none() {
         leave(app);
     }
 }
@@ -936,8 +943,7 @@ pub fn choose(app: &mut App, tool: usize) {
 }
 
 pub fn set_tool(app: &mut App, tool: Option<Tool>) {
-    app.commit_typing();
-    if app.session.question().is_some() {
+    if !app.commit_typing() || app.session.question().is_some() {
         return;
     }
     app.session.refused = None;
@@ -1126,7 +1132,9 @@ fn constrain(app: &mut App, stem: &str, kind: ConstraintKind<f64>) -> bool {
 
 /// A click in the sketch plane. `over`: the number or the mark under the cursor. `more`: adds to what is chosen.
 pub fn click(app: &mut App, at: Point2, over: Option<Item>, more: bool) {
-    app.commit_typing();
+    if !app.commit_typing() {
+        return;
+    }
     refresh(app);
     if app.session.question().is_some() {
         return;
@@ -1282,6 +1290,22 @@ pub fn enter_measure(app: &mut App) {
     {
         s.element = None;
     }
+}
+
+/// A new dimension that was typed goes in the part like any other number, whatever is clicked next. Says whether
+/// none is left to correct.
+pub fn keep_measure(app: &mut App) -> bool {
+    let is_typed = |app: &App| {
+        let Some(Sketching { element: Some(Element::Measure { text, .. }), .. }) = &app.sketching else { return false };
+        let proposed = app.sketching.as_ref().and_then(Sketching::measured).and_then(|kind| value(&kind));
+        // As numbers: the language may have changed meanwhile.
+        proposed.is_some_and(|v| typed_number(text) != typed_number(&app.lang.number(v)))
+    };
+    if !is_typed(app) {
+        return true;
+    }
+    enter_measure(app);
+    !is_typed(app)
 }
 
 /// Opens the field of a number in the view.

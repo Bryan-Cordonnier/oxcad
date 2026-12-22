@@ -165,25 +165,28 @@ impl App {
 
     /// Gives up the changes that could not be saved.
     pub(crate) fn reload(&mut self) {
-        self.typing = None;
-        // Their faces and edges were chosen on the version given up.
-        (self.sketching, self.creating) = (None, None);
-        if let Some(path) = self.session.document.as_ref().map(|d| d.path().to_path_buf())
-            && self.session.open(&path).is_err()
-        {
-            self.notice = Some(Notice::CannotOpen);
+        let Some(path) = self.session.document.as_ref().map(|d| d.path().to_path_buf()) else { return };
+        match self.session.open(&path) {
+            // Their faces and edges were chosen on the version given up.
+            Ok(()) => (self.sketching, self.creating, self.typing) = (None, None, None),
+            Err(_) => self.notice = Some(Notice::CannotOpen),
         }
     }
 
     /// Puts the number being typed in the part. Called when the field loses the focus, and before anything that
-    /// depends on the values.
-    pub(crate) fn commit_typing(&mut self) {
-        let Some((slot, text)) = self.typing.take() else { return };
+    /// depends on the values. Says whether nothing is left to correct on the drawing.
+    pub(crate) fn commit_typing(&mut self) -> bool {
+        if !sketching::keep_measure(self) {
+            return false;
+        }
+        let Some((slot, text)) = self.typing.take() else { return true };
         // The field shows rounded values: only what the user changed counts.
         if Some(&text) != self.shown(&slot).as_ref() {
             match typed_number(&text) {
                 Some(value) => {
                     (self.notice, self.rejected) = (None, None);
+                    // Would be shown as 0.
+                    let value = if self.lang.number(value) == "0" { 0. } else { value };
                     self.session.enter(slot, value);
                 }
                 None => {
@@ -192,6 +195,7 @@ impl App {
                 }
             }
         }
+        true
     }
 
     /// The value of a slot as its field shows it.
@@ -445,7 +449,13 @@ fn create_part(folder: &Path) -> io::Result<PathBuf> {
         let text = oxcad_lang::new_part(&name).map_err(|e| io::Error::other(e.message))?;
         let path = folder.join(format!("{name}.part"));
         match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => return file.write_all(text.as_bytes()).map(|()| path),
+            Ok(mut file) => {
+                return match file.write_all(text.as_bytes()) {
+                    Ok(()) => Ok(path),
+                    // Nothing but an empty file.
+                    Err(e) => fs::remove_file(&path).and(Err(e)),
+                };
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
