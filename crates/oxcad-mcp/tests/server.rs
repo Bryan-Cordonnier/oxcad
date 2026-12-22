@@ -89,10 +89,7 @@ fn a_conversation() {
     assert_eq!(server.request("ping", json!({}))["result"], json!({}));
     let tools = server.request("tools/list", json!({}));
     let names: Vec<_> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
-    assert_eq!(
-        names,
-        ["language_guide", "list_parts", "read_part", "write_part", "build_report", "export_mesh"]
-    );
+    assert_eq!(names, ["language_guide", "list_parts", "read_part", "write_part", "build_report", "export_mesh"]);
 
     assert_eq!(server.call("list_parts", json!({})), (false, "no part yet".into()));
     let (error, written) = server.call("write_part", json!({ "path": "plate.part", "text": PLATE }));

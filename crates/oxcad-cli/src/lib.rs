@@ -22,9 +22,8 @@ impl Failure {
 
 /// Loads and rebuilds `text`. `path` is where the part is, for its `use`; `shown` is its name in the messages.
 pub fn compile(path: &Path, shown: &str, text: &str) -> Result<Build, Failure> {
-    let part = oxcad_lang::load_with(text, &oxcad_lang::files_beside(path)).map_err(|errors| {
-        Failure::Load(errors.iter().map(|e| e.render(shown, text)).collect::<Vec<_>>().join("\n"))
-    })?;
+    let part = oxcad_lang::load_with(text, &oxcad_lang::files_beside(path))
+        .map_err(|errors| Failure::Load(errors.iter().map(|e| e.render(shown, text)).collect::<Vec<_>>().join("\n")))?;
     oxcad_engine::build(&part).map_err(|e| Failure::Build(e.render(shown, text)))
 }
 
@@ -40,7 +39,8 @@ pub fn designations(build: &Build) -> String {
         }
         out += &format!("\n  {face}");
         if count[face] > 1 {
-            out += &format!("  ({} faces have this name: fine for a plane or `up_to`, not alone elsewhere)", count[face]);
+            out +=
+                &format!("  ({} faces have this name: fine for a plane or `up_to`, not alone elsewhere)", count[face]);
         }
     }
     out += "\nedges:";

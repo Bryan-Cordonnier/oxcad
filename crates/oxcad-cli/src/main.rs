@@ -1,6 +1,7 @@
 use std::{env, fs, path::Path, process::ExitCode};
 
-const USAGE: &str = "usage: oxcad build <file.part> [--stl <file.stl>] [--3mf <file.3mf>]\n       oxcad check <file.part>";
+const USAGE: &str =
+    "usage: oxcad build <file.part> [--stl <file.stl>] [--3mf <file.3mf>]\n       oxcad check <file.part>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
