@@ -73,7 +73,7 @@ fn many_random_changes_can_all_be_taken_back() {
                         let all = part(&now).features;
                         let after = &all[random.below(all.len())].name;
                         let name = fresh_name(&now, None, "sketch");
-                        let after = Some(after.as_str()).filter(|_| random.below(3) > 0);
+                        let after = (random.below(3) > 0).then_some(after.as_str());
                         now = add_feature(&now, "sketch", &name, &[("plane", "offset(XY, 2)")], after).unwrap();
                         added.push(name);
                     }
@@ -318,8 +318,7 @@ fn in_a_sketch_what_cannot_stay_goes_too() {
         });
         assert_eq!(remove(DRAWN, names).unwrap(), expected, "{names:?}");
     };
-    let constrain =
-        "        constrain {\n            // level\n            c1: horizontal(l1)\n            c2: distance(l1.start, p1, p2)\n        }\n";
+    let constrain = "        constrain {\n            // level\n            c1: horizontal(l1)\n            c2: distance(l1.start, p1, p2)\n        }\n";
     let l1 = "        // up\n        line l1 from o to p1\n";
     let l2 = "        line l2 from p1 to p2 // right\n";
     let arc = "        construction arc a from p1 to p2 center m ccw\n";
