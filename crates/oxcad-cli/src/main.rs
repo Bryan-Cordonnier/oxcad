@@ -1,6 +1,7 @@
-use std::{env, fs, io::Cursor, path::Path, process::ExitCode};
+use std::{env, fs, path::Path, process::ExitCode};
 
-const USAGE: &str = "usage: oxcad build <file.part> [--stl <file.stl>] [--3mf <file.3mf>]";
+const USAGE: &str =
+    "usage: oxcad build <file.part> [--stl <file.stl>] [--3mf <file.3mf>]\n       oxcad check <file.part>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -8,11 +9,17 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let Some((part, outputs)) = arguments(&args) else {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
+    let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["check", part] if !part.starts_with('-') => check(part),
+        _ => match arguments(&args) {
+            Some((part, outputs)) => build(part, &outputs),
+            None => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        },
     };
-    match build(part, &outputs) {
+    match result {
         Ok(report) => {
             println!("{report}");
             ExitCode::SUCCESS
@@ -22,6 +29,17 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn read(part: &str) -> Result<String, String> {
+    fs::read_to_string(part).map_err(|e| format!("cannot read {part}: {e}"))
+}
+
+/// The report or the errors; writes nothing.
+fn check(part: &str) -> Result<String, String> {
+    let text = read(part)?;
+    let build = oxcad_cli::compile(Path::new(part), part, &text).map_err(oxcad_cli::Failure::message)?;
+    Ok(build.report.to_string())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -56,26 +74,21 @@ fn arguments(args: &[String]) -> Option<(&str, Vec<(Format, &str)>)> {
 }
 
 fn build(part: &str, outputs: &[(Format, &str)]) -> Result<String, String> {
-    let text = fs::read_to_string(part).map_err(|e| format!("cannot read {part}: {e}"))?;
+    let text = read(part)?;
     // `--stl box.part` would replace a source by a mesh.
     if let Some((_, file)) = outputs.iter().find(|(_, f)| Path::new(f).extension().is_some_and(|e| e == "part")) {
         return Err(format!("cannot write {file}: this is the name of a part, not of a mesh"));
     }
-    let document = oxcad_lang::load_with(&text, &oxcad_lang::files_beside(Path::new(part)))
-        .map_err(|errors| errors.iter().map(|e| e.render(part, &text)).collect::<Vec<_>>().join("\n"))?;
-    let build = oxcad_engine::build(&document).map_err(|e| e.render(part, &text))?;
+    let build = oxcad_cli::compile(Path::new(part), part, &text).map_err(oxcad_cli::Failure::message)?;
     if build.shape.is_none() {
-        return Err(format!("nothing to write: `{}` has no volume yet, an `extrude` makes one", document.name));
+        let name = &build.report.part;
+        return Err(format!("nothing to write: `{name}` has no volume yet, an `extrude` makes one"));
     }
     let mut report = build.report.to_string();
     for (format, file) in outputs {
-        let mut bytes = Vec::new();
-        match format {
-            Format::Stl => oxcad_engine::write_stl(&build.mesh, &mut bytes),
-            Format::ThreeMf => oxcad_engine::write_3mf(&build, Cursor::new(&mut bytes)),
-        }
-        .and_then(|()| fs::write(file, bytes))
-        .map_err(|e| format!("cannot write {file}: {e}"))?;
+        oxcad_cli::mesh_bytes(&build, *format == Format::ThreeMf)
+            .and_then(|bytes| fs::write(file, bytes))
+            .map_err(|e| format!("cannot write {file}: {e}"))?;
         report += &format!("\nwritten: {file}");
     }
     Ok(report)

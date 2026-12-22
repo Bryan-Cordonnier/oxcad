@@ -86,3 +86,22 @@ fn a_lid_reads_its_box_and_gives_both_formats() {
     assert!(code == 1 && error.contains("this is the name of a part"), "{error}");
     assert_eq!(fs::read_to_string(&source).unwrap(), "kept");
 }
+
+#[test]
+fn check_reports_and_writes_nothing() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check");
+    fs::create_dir_all(&dir).unwrap();
+    let part = dir.join("bracket.part");
+    let check = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_oxcad")).arg("check").arg(&part).output().unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (out.status.code().unwrap(), text(out.stdout), text(out.stderr))
+    };
+    fs::copy(BRACKET, &part).unwrap();
+    let (code, stdout, stderr) = check();
+    assert!(code == 0 && stdout.starts_with("build ok: Bracket") && stderr.is_empty(), "{stderr}");
+    fs::write(&part, "part \"P\" {\n  wobble w {}\n}\n").unwrap();
+    let (code, stdout, stderr) = check();
+    assert!(code == 1 && stdout.is_empty() && stderr.contains("bracket.part:2:3"), "{stderr}");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+}
