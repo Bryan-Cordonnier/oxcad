@@ -112,7 +112,7 @@ fn centers_and_countersinks() {
 /// The place of a click, in the numbers of `at`.
 #[test]
 fn hole_frames_are_the_axes_of_the_positions() {
-    let text = block("b", [0., 0., 40., 20.], 10., "");
+    let text = block("b", [-20., -10., 20., 10.], 10., "");
     let whole = built(&text);
     for (face, frame) in whole.face_names.iter().zip(&whole.hole_frames) {
         let hole = format!("hole h {{ face: {face}, at: [(3, 1)], size: M3, fit: clearance, depth: 2 }}\n");
