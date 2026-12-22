@@ -1,12 +1,12 @@
 //! From a sketch as written to exact positions and closed contours:
-//! [`evaluate`] -> [`solve`] -> [`regions`]. No kernel here.
+//! [`evaluate`] -> [`solve`] -> [`regions`]. [`drag`] follows the mouse from a solved sketch. No kernel here.
 
 mod contour;
 mod equations;
 mod solve;
 
 pub use contour::{Region, regions};
-pub use solve::{Solution, SolveError, solve};
+pub use solve::{Solution, SolveError, drag, solve};
 
 use oxcad_model::*;
 

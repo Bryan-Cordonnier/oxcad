@@ -14,6 +14,11 @@ const COLLAPSED: f64 = 1e-9;
 const DEPENDENT: f64 = 1e-7;
 /// Random moves (relative) before a new attempt: an exactly symmetrical drawing can block the solver.
 const SHAKES: [f64; 3] = [0., 1e-3, 3e-2];
+/// Ease of the point held by the mouse: the others move instead whenever they can.
+const HELD: f64 = 1e-4;
+/// Longest move of the mouse solved at once, for a drawing scaled to about 1.
+const LONGEST_MOVE: f64 = 0.05;
+const MAX_MOVES: usize = 100;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Solution {
@@ -53,6 +58,40 @@ pub fn solve(sketch: &Sketch<f64>) -> Result<Solution, SolveError> {
     };
     let (freedom, redundant) = solver.analyse(&all, &x);
     Ok(Solution { sketch: solver.moved(sketch, &x), freedom, redundant })
+}
+
+/// The solved sketch once `point` is pulled towards `target`: the point goes there, or as near as the constraints let
+/// it, and the rest follows. Every constraint still holds. Call it at each mouse move with the previous result.
+pub fn drag(sketch: &Sketch<f64>, point: usize, target: Point2) -> Sketch<f64> {
+    let Ok(mut solver) = Solver::new(sketch) else { return sketch.clone() };
+    if sketch.points[point].fixed || !target.iter().all(|v| v.is_finite()) {
+        return sketch.clone();
+    }
+    let target = target.map(|v| v / solver.size);
+    solver.ease[2 * point..2 * point + 2].fill(HELD);
+    let all: Vec<usize> = (0..solver.equations.rules.len()).collect();
+    let mut x = solver.equations.start();
+    let sides = solver.equations.sides(&x);
+    // A long move goes by short ones, to stay on the same solution. What is left waits for the next call.
+    for _ in 0..MAX_MOVES {
+        let to_target = [target[0] - x[2 * point], target[1] - x[2 * point + 1]];
+        let away = to_target[0].hypot(to_target[1]);
+        let sizes = solver.spans.iter().filter(|s| s.contains(&point)).map(|&[a, b]| 0.5 * distance(&x, a, b));
+        let part = (sizes.fold(LONGEST_MOVE, f64::min).max(5e-3) / away).min(1.);
+        let mut pulled = x.clone();
+        pulled[2 * point] += part * to_target[0];
+        pulled[2 * point + 1] += part * to_target[1];
+        let (next, solved) = solver.relax(&all, &sides, pulled);
+        if !solved || solver.collapsed(&next) > solver.collapsed(&x) {
+            break;
+        }
+        let moved = (next[2 * point] - x[2 * point]).hypot(next[2 * point + 1] - x[2 * point + 1]);
+        x = next;
+        if part == 1. || moved < 1e-6 {
+            break;
+        }
+    }
+    solver.moved(sketch, &x)
 }
 
 impl Solver {
