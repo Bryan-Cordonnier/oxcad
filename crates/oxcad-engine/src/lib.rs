@@ -8,6 +8,6 @@ mod sketch;
 mod stl;
 
 pub use oxcad_occt::Shape;
-pub use rebuild::{Build, build};
+pub use rebuild::{Build, BuiltBody, build};
 pub use report::{FeatureReport, Report};
 pub use stl::write_stl;

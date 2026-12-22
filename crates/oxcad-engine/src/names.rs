@@ -2,6 +2,10 @@
 //! text. A query that finds nothing or hesitates is an error, never a guess.
 
 use oxcad_model::{Diagnostic, EdgeQuery, EdgeQueryKind, FaceName, FaceOrigin, FaceQuery, FaceRole, Profile, Span};
+use std::collections::HashMap;
+
+/// For each feature that joined matter, the names on both sides of each merge: what was there, what came.
+pub(crate) type Merges = HashMap<String, Vec<[Vec<FaceName>; 2]>>;
 
 /// Names of the faces of an operation's result. `before` and `edges` describe its input.
 pub(crate) fn after(
@@ -16,6 +20,7 @@ pub(crate) fn after(
         FaceOrigin::End => FaceRole::End,
         FaceOrigin::Segment(i) => profile.map_or(FaceRole::Unnamed, |p| FaceRole::Side(p.segments[i].name.clone())),
         FaceOrigin::Tool(i) => FaceRole::Bore(i),
+        FaceOrigin::Face(i) => FaceRole::Inside(Box::new(before[i].clone())),
         FaceOrigin::Edge(i) => {
             let (a, b) = pair(before, edges[i]);
             FaceRole::Blend(Box::new(a), Box::new(b))
@@ -42,7 +47,7 @@ fn pair(names: &[FaceName], edge: [usize; 2]) -> (FaceName, FaceName) {
 pub(crate) fn edge_query(names: &[FaceName], edges: &[[usize; 2]], edge: usize) -> Option<EdgeQueryKind> {
     let (a, b) = pair(names, edges[edge]);
     let query = EdgeQuery { kind: EdgeQueryKind::Between(a, b), span: 0..0 };
-    let found = find_edges(names, edges, std::slice::from_ref(&query));
+    let found = find_edges(names, edges, std::slice::from_ref(&query), &Merges::new());
     (found == Ok(vec![edge])).then_some(query.kind)
 }
 
@@ -78,6 +83,7 @@ pub(crate) fn find_edges(
     names: &[FaceName],
     edges: &[[usize; 2]],
     queries: &[EdgeQuery],
+    merges: &Merges,
 ) -> Result<Vec<usize>, Diagnostic> {
     // The seam of a cylinder has the same face on both sides: it is not an edge of the part.
     let real_edges = || (0..edges.len()).filter(|e| edges[*e][0] != edges[*e][1]);
@@ -87,6 +93,23 @@ pub(crate) fn find_edges(
             EdgeQueryKind::AllOf(name) => {
                 let face = find(names, name, &query.span)?;
                 real_edges().filter(|e| edges[*e].contains(&face)).collect()
+            }
+            EdgeQueryKind::Intersection(feature) => {
+                let meet = |a: usize, b: usize| {
+                    let mut merges = merges.get(feature).into_iter().flatten();
+                    merges.any(|[old, new]| old.contains(&names[a]) && new.contains(&names[b]))
+                };
+                let shared: Vec<_> = real_edges()
+                    .filter(|e| {
+                        let [a, b] = edges[*e];
+                        meet(a, b) || meet(b, a)
+                    })
+                    .collect();
+                if shared.is_empty() {
+                    let message = format!("`{feature}` has no edge where it meets the rest of the part");
+                    return Err(Diagnostic::new("E0403", message, query.span.clone()));
+                }
+                shared
             }
             EdgeQueryKind::Between(a, b) => {
                 let (fa, fb) = (find(names, a, &query.span)?, find(names, b, &query.span)?);
@@ -132,8 +155,8 @@ mod tests {
     fn never_guesses() {
         let names = [side("a"), side("b"), side("c"), side("c"), side("d")];
         let edges = [[0, 1], [1, 2], [1, 3], [4, 0], [0, 4]];
-        assert_eq!(find_edges(&names, &edges, &between("b", "a")), Ok(vec![0]));
-        let code = |a, b| find_edges(&names, &edges, &between(a, b)).unwrap_err().code;
+        assert_eq!(find_edges(&names, &edges, &between("b", "a"), &Merges::new()), Ok(vec![0]));
+        let code = |a, b| find_edges(&names, &edges, &between(a, b), &Merges::new()).unwrap_err().code;
         assert_eq!(code("a", "zzz"), "E0401");
         assert_eq!(code("b", "c"), "E0402");
         assert_eq!(code("b", "d"), "E0403");
@@ -189,7 +212,7 @@ mod tests {
             let end = FaceName { feature: "base".into(), role: FaceRole::End };
             let query = EdgeQuery { kind: EdgeQueryKind::Between(rim, end), span: 0..0 };
             let edges = op.shape.edges().unwrap();
-            let selected = find_edges(&names, &edges, &[query]).unwrap();
+            let selected = find_edges(&names, &edges, &[query], &Merges::new()).unwrap();
             let op = op.shape.fillet(&selected, 1.).unwrap();
             let names = after(&op.history, "round", &names, &edges, None);
             on_cylinder(&op.shape, &names, "base.side(rim)", x, 10.);

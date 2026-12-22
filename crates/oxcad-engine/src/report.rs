@@ -11,6 +11,9 @@ pub struct Report {
     /// Smallest and largest corner.
     pub bounds: [Point3; 2],
     pub features: Vec<FeatureReport>,
+    pub bodies: Vec<String>,
+    /// Separate solids: more than one is not a finished part yet, even within one body.
+    pub pieces: usize,
     pub faces: usize,
     pub triangles: usize,
 }
@@ -44,6 +47,10 @@ impl fmt::Display for Report {
                 write!(f, ", {:+.2} cm3", feature.volume_change / 1000.)?;
             }
             writeln!(f)?;
+        }
+        if self.bodies.len() > 1 || self.pieces > 1 {
+            write!(f, "warning: not a single piece yet: {} bodies ({})", self.bodies.len(), self.bodies.join(", "))?;
+            writeln!(f, ", {} separate solids; `combine` merges bodies", self.pieces)?;
         }
         write!(f, "mesh: closed, {} faces, {} triangles", self.faces, self.triangles)
     }

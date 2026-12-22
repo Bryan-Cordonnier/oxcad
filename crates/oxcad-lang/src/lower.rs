@@ -1,6 +1,6 @@
 //! Tree -> [`Part`]: what each block and field means. Everything we do not know is an error, never ignored.
 
-use crate::syntax::{SyntaxKind::*, SyntaxNode, span, tokens};
+use crate::syntax::{SyntaxKind::*, SyntaxNode, lex, span, tokens};
 use oxcad_model::*;
 use std::collections::HashSet;
 
@@ -10,7 +10,6 @@ pub(crate) const PLANNED: &[&str] = &[
     "export",
     "shell",
     "cut",
-    "combine",
     "revolve",
     "pattern",
     "rect",
@@ -18,7 +17,6 @@ pub(crate) const PLANNED: &[&str] = &[
     "arc",
     "repeat",
     "constrain",
-    "body",
     "up_to",
     "only_bodies_of",
     "head",
@@ -26,7 +24,6 @@ pub(crate) const PLANNED: &[&str] = &[
     "face",
     "offset",
     "centers_of",
-    "intersection_edges",
 ];
 
 pub(crate) fn lower(root: &SyntaxNode) -> Result<Part, Vec<Diagnostic>> {
@@ -169,7 +166,7 @@ impl Lower {
 
     fn feature(&mut self, block: &SyntaxNode, keyword: &str) -> Option<Feature> {
         let head = header_span(block);
-        if !matches!(keyword, "sketch" | "extrude" | "fillet" | "chamfer" | "hole") {
+        if !matches!(keyword, "sketch" | "extrude" | "fillet" | "chamfer" | "hole" | "combine") {
             self.unknown("feature", keyword, head);
             return None;
         }
@@ -182,6 +179,7 @@ impl Lower {
         let kind = match keyword {
             "sketch" => self.sketch(block, &mut fields).map(FeatureKind::Sketch),
             "extrude" => self.extrude(&mut fields).map(FeatureKind::Extrude),
+            "combine" => self.combine(&mut fields).map(FeatureKind::Combine),
             "hole" => self.hole(&mut fields).map(FeatureKind::Hole),
             "fillet" => {
                 let edges = self.required(&mut fields, "edges").and_then(|v| self.edges(&v));
@@ -255,10 +253,8 @@ impl Lower {
 
     fn extrude(&mut self, fields: &mut Fields) -> Option<Extrude> {
         let profile = self.required(fields, "profile");
-        let symmetric = match self.optional(fields, "direction") {
-            Some(value) => self.only("direction", &value, "symmetric").is_some(),
-            None => false,
-        };
+        let direction = self.direction(fields, [Direction::Forward, Direction::Backward]);
+        let body = self.body_choice(fields);
         // `up_to` replaces `distance`: it is reported as unsupported, not as a missing distance.
         let distance = if fields.fields.iter().any(|f| f.0 == "up_to") {
             None
@@ -267,14 +263,79 @@ impl Lower {
         };
         let profile = profile?;
         let profile_span = node_span(&profile);
-        Some(Extrude { profile: self.word(&profile)?, profile_span, distance: distance?, symmetric })
+        let extent = Extent::Distance(distance?);
+        Some(Extrude { profile: self.word(&profile)?, profile_span, extent, direction: direction?, body: body? })
+    }
+
+    /// `usual` when nothing is written, then `reverse`.
+    fn direction(&mut self, fields: &mut Fields, [usual, reverse]: [Direction; 2]) -> Option<Direction> {
+        let Some(value) = self.optional(fields, "direction") else { return Some(usual) };
+        match value.text().to_string().as_str() {
+            "symmetric" => Some(Direction::Symmetric),
+            "reverse" => Some(reverse),
+            other => {
+                let message = format!("expected `symmetric` or `reverse`, found `{other}`");
+                self.error("E0105", message, node_span(&value));
+                None
+            }
+        }
+    }
+
+    /// `auto` (or nothing), `new`, `new "name"`, or the name of a body.
+    fn body_choice(&mut self, fields: &mut Fields) -> Option<BodyChoice> {
+        let Some(value) = self.optional(fields, "body") else { return Some(BodyChoice::Auto) };
+        if value.kind() == New {
+            let name = tokens(&value).last()?.text().trim_matches('"').to_string();
+            // `target:` and `tools:` could not write another name.
+            if lex(&name).iter().map(|t| t.0).ne([Ident]) {
+                let message = "the name of a body is a single word of letters, digits and `_`";
+                self.error("E0105", message, node_span(&value));
+                return None;
+            }
+            return Some(BodyChoice::New(Some(name)));
+        }
+        let body = self.reference(&value)?;
+        Some(match body.name.as_str() {
+            "auto" => BodyChoice::Auto,
+            "new" => BodyChoice::New(None),
+            _ => BodyChoice::Existing(body),
+        })
+    }
+
+    fn reference(&mut self, node: &SyntaxNode) -> Option<Reference> {
+        Some(Reference { name: self.word(node)?, span: node_span(node) })
+    }
+
+    /// `[a, b]`, at least one.
+    fn list<T>(&mut self, node: &SyntaxNode, item: impl Fn(&mut Self, &SyntaxNode) -> Option<T>) -> Option<Vec<T>> {
+        if node.kind() == List && node.first_child().is_some() {
+            return node.children().map(|n| item(self, &n)).collect();
+        }
+        self.error("E0105", format!("expected a list `[a, b]`, found `{}`", node.text()), node_span(node));
+        None
+    }
+
+    fn combine(&mut self, fields: &mut Fields) -> Option<Combine> {
+        let op = self.required(fields, "op").and_then(|v| match v.text().to_string().as_str() {
+            "union" => Some(CombineOp::Union),
+            "subtract" => Some(CombineOp::Subtract),
+            "intersect" => Some(CombineOp::Intersect),
+            other => {
+                let message = format!("expected `union`, `subtract` or `intersect`, found `{other}`");
+                self.error("E0105", message, node_span(&v));
+                None
+            }
+        });
+        let target = self.required(fields, "target").and_then(|v| self.reference(&v));
+        let tools = self.required(fields, "tools").and_then(|v| self.list(&v, Self::reference));
+        Some(Combine { op: op?, target: target?, tools: tools? })
     }
 
     fn hole(&mut self, fields: &mut Fields) -> Option<Hole> {
         let face = self.required(fields, "face").and_then(|v| self.face(&v));
         let at = self.required(fields, "at").and_then(|v| {
             if v.kind() == List {
-                return v.children().map(|p| self.point(&p)).collect::<Option<Vec<_>>>();
+                return self.list(&v, Self::point).map(HolePositions::Points);
             }
             self.error("E0103", "only a list of points `[(u, v), ...]` is supported here yet", node_span(&v));
             None
@@ -294,7 +355,7 @@ impl Lower {
             self.error("E0105", format!("unknown screw size `{}`", size.text()), node_span(&size));
             return None;
         };
-        Some(Hole { face: face?, at: at?, size: size.text().to_string(), diameter })
+        Some(Hole { face: face?, at: at?, size: size.text().to_string(), diameter, depth: None, countersink: None })
     }
 
     fn face(&mut self, node: &SyntaxNode) -> Option<FaceQuery> {
@@ -328,6 +389,9 @@ impl Lower {
             let (a, b) = (self.face(&children[1])?, self.face(&children[2])?);
             return Some(vec![EdgeQuery { kind: EdgeQueryKind::Between(a.name, b.name), span }]);
         }
+        if node.kind() == Call && children[0].text() == "intersection_edges" && children.len() == 2 {
+            return Some(vec![EdgeQuery { kind: EdgeQueryKind::Intersection(self.word(&children[1])?), span }]);
+        }
         if let Some((feature, call, args)) = member_call(node)
             && let ("edges", [end]) = (call.as_str(), args.as_slice())
         {
@@ -340,7 +404,8 @@ impl Lower {
                 return Some(vec![EdgeQuery { kind: EdgeQueryKind::AllOf(FaceName { feature, role }), span }]);
             }
         }
-        let message = "only `edge_between(face, face)`, `name.edges(start)` and `name.edges(end)` are supported yet";
+        let message = "only `edge_between(face, face)`, `name.edges(start)`, `name.edges(end)` and \
+                       `intersection_edges(name)` are supported yet";
         self.error("E0103", message, span);
         None
     }

@@ -53,7 +53,8 @@ fn bracket_document() {
     let names: Vec<_> = part.features.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["profile", "base", "inner_round", "outer_round", "leg_holes", "wall_holes", "soft_edges"]);
     let FeatureKind::Hole(hole) = &part.features[4].kind else { panic!() };
-    assert_eq!((hole.face.name.to_string().as_str(), hole.at.len(), hole.diameter), ("base.side(c)", 2, 5.5));
+    let HolePositions::Points(at) = &hole.at else { panic!() };
+    assert_eq!((hole.face.name.to_string().as_str(), at.len(), hole.diameter), ("base.side(c)", 2, 5.5));
     let FeatureKind::Chamfer { edges, .. } = &part.features[6].kind else { panic!() };
     assert_eq!(edges.len(), 2);
 }
@@ -84,14 +85,14 @@ fn unsupported_constructs_are_named_with_their_position() {
             LID,
             &[
                 "error E0103 at x.part:4:5: `use` is not supported yet",
-                "error E0103 at x.part:32:58: `body` is not supported yet",
+                "error E0103 at x.part:14:9: `rect` is not supported yet",
             ],
         ),
         (
             SPOOL,
             &[
-                "error E0103 at x.part:15:55: `body` is not supported yet",
-                "error E0103 at x.part:29:5: `combine` is not supported yet",
+                "error E0103 at x.part:13:9: `rect` is not supported yet",
+                "error E0103 at x.part:19:9: `circle` is not supported yet",
             ],
         ),
     ] {
