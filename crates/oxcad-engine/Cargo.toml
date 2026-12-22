@@ -1,0 +1,13 @@
+[package]
+name = "oxcad-engine"
+description = "Headless engine: rebuilds a part, names its faces, reports, exports STL"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+oxcad-model.workspace = true
+oxcad-occt.workspace = true
+
+[dev-dependencies]
+oxcad-lang.workspace = true

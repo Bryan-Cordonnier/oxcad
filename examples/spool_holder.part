@@ -1,0 +1,39 @@
+// spool_holder.part — base plate + axle, built as two bodies then merged
+part "Spool holder" {
+    units: mm
+
+    params {
+        plate_t = 5
+        axle_d = 30
+        axle_l = 70
+    }
+
+    sketch foot {
+        plane: XY
+        rect r { center: (0, 0), size: (90, 60), corner_radius: 8 }
+    }
+    extrude plate { profile: foot, distance: plate_t, body: new "plate" }
+
+    sketch axle_section {
+        plane: XZ
+        circle c { center: (0, axle_d / 2 + plate_t), diameter: axle_d }
+    }
+    extrude axle {
+        profile: axle_section
+        distance: axle_l
+        direction: symmetric
+        body: new "axle"           // auto-merge disabled for this one
+    }
+
+    // Body tools: union / subtract / intersect
+    combine merge_axle {
+        op: union                  // "Fusionner" in the French UI
+        target: plate
+        tools: [axle]
+    }
+
+    fillet axle_root {
+        edges: intersection_edges(merge_axle)   // where the axle meets the plate
+        radius: 3
+    }
+}

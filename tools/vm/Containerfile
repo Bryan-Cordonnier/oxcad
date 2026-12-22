@@ -1,0 +1,10 @@
+# Oxcad build image: the Debian 13 build image of the VM plus OpenCascade (Debian packages).
+# podman build -t localhost/oxcad-compil /var/mnt/travail/oxcad/image
+FROM localhost/atmosphere-compil-debian:1.100.0
+# libocct-visualization-dev only for NCollection_AliasedArray.hxx, a base header that Debian ships there by mistake.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libocct-visualization-dev \
+        libocct-foundation-dev libocct-modeling-data-dev libocct-modeling-algorithms-dev \
+    && rm -rf /var/lib/apt/lists/*
+# No sccache: its cache belongs to Atmosphere.
+ENV RUSTC_WRAPPER= CARGO_BUILD_JOBS=4

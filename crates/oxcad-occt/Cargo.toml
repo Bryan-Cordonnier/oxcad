@@ -1,0 +1,13 @@
+[package]
+name = "oxcad-occt"
+description = "Geometry kernel: a small C++ facade over OpenCascade"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+oxcad-model.workspace = true
+cxx = "1.0"
+
+[build-dependencies]
+cxx-build = "1.0"

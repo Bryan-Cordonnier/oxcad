@@ -1,0 +1,70 @@
+// box.part — electronics enclosure, 4 heat-set M3 inserts
+part "Box" {
+    units: mm
+
+    params {
+        inner_l = 80
+        inner_w = 50
+        inner_h = 30
+        wall = 2
+        floor_t = 2
+        corner_r = 4
+        boss_d = 7       // boss around each insert
+    }
+
+    sketch outline {
+        plane: XY
+        rect r {
+            center: (0, 0)
+            size: (inner_l + 2 * wall, inner_w + 2 * wall)
+            corner_radius: corner_r
+        }
+    }
+
+    extrude shell_block {
+        profile: outline
+        distance: inner_h + floor_t
+    }
+
+    // Hollow out from the top, keep the floor
+    shell hollow {
+        open_faces: [shell_block.end]
+        thickness: wall
+    }
+
+    // Corner bosses: one sketch, four circles, added to the same body
+    sketch boss_spots {
+        plane: offset(XY, floor_t)
+        repeat grid {
+            item circle s { center: (0, 0), diameter: boss_d }
+            at: [(-(inner_l / 2 - 4), -(inner_w / 2 - 4)),
+                 ( (inner_l / 2 - 4), -(inner_w / 2 - 4)),
+                 (-(inner_l / 2 - 4),  (inner_w / 2 - 4)),
+                 ( (inner_l / 2 - 4),  (inner_w / 2 - 4))]
+        }
+    }
+
+    extrude bosses {
+        profile: boss_spots
+        up_to: shell_block.end    // stop at the rim
+        body: auto                // touches the shell by a face -> merged
+    }
+
+    hole inserts {
+        face: bosses.end
+        at: centers_of(bosses.end)
+        size: M3
+        fit: heat_insert           // table: diameter 4.0, depth 6 (to check per insert brand)
+    }
+
+    // USB cut-out on the front wall
+    sketch usb {
+        plane: face(shell_block.side(r.bottom))
+        rect u { center: (0, inner_h / 2), size: (12, 7), corner_radius: 1 }
+    }
+
+    cut usb_port {
+        profile: usb
+        depth: through_next
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "oxcad-cli"
+description = "The oxcad command"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "oxcad"
+path = "src/main.rs"
+
+[dependencies]
+oxcad-engine.workspace = true
+oxcad-lang.workspace = true
+
+[dev-dependencies]
+oxcad-model.workspace = true

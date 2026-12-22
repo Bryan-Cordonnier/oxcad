@@ -1,0 +1,48 @@
+// lid.part — lid with a locating lip, screws into the box inserts
+part "Lid" {
+    units: mm
+    use "box.part" as box          // reads box params, read-only
+
+    params {
+        t = 2.5
+        lip_h = 3
+        clearance = 0.2            // fit gap for printing
+    }
+
+    sketch plate {
+        plane: XY
+        rect p {
+            center: (0, 0)
+            size: (box.inner_l + 2 * box.wall, box.inner_w + 2 * box.wall)
+            corner_radius: box.corner_r
+        }
+    }
+
+    extrude top { profile: plate, distance: t }
+
+    sketch lip_outline {
+        plane: face(top.start)
+        rect l {
+            center: (0, 0)
+            size: (box.inner_l - 2 * clearance, box.inner_w - 2 * clearance)
+            corner_radius: box.corner_r - box.wall
+        }
+    }
+
+    extrude lip { profile: lip_outline, distance: lip_h, body: auto }
+
+    shell lip_hollow {
+        open_faces: [lip.end]
+        thickness: 1.2
+        only_bodies_of: lip        // only hollow the lip, not the plate
+    }
+
+    hole screws {
+        face: top.end
+        at: box.insert_positions   // exported by box.part (see below)
+        size: M3
+        fit: clearance
+        head: countersunk
+        depth: through
+    }
+}

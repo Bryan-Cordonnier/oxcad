@@ -1,0 +1,23 @@
+#!/bin/bash
+# Runs on the build VM, called by its queue through COMPIL_REEL (see compil.py):
+#   compil-oxcad <depot> <tree> <commit> <command...>
+# Same layout as the shared compil-debian, but with the Oxcad image, 4 CPUs, and only Oxcad folders mounted.
+# Installed as /var/mnt/travail/oxcad/compil-oxcad; copy it there again after a change.
+set -euo pipefail
+T=/var/mnt/travail
+[ $# -ge 4 ] || { echo "usage: compil-oxcad <depot> <tree> <commit> <command...>" >&2; exit 2; }
+tree=$2 commit=$3
+[[ $1 == oxcad && $tree =~ ^oxcad[A-Za-z0-9._-]*$ && $commit =~ ^[0-9a-f]{40}$ ]] || { echo "[oxcad] bad depot, tree or commit" >&2; exit 2; }
+shift 3
+src=$T/arbres/$tree target=$T/target/$tree-debian
+if [ -e "$src/.git" ]; then
+  git -C "$src" checkout -q --force --detach "$commit"
+else
+  git -C "$T/depots/oxcad.git" worktree add -q --force --detach "$src" "$commit"
+fi
+git -C "$src" clean -q -fd
+mkdir -p "$target" "$T/oxcad/cargo-registry"
+exec podman run --rm --init --memory=4000m --memory-swap=4000m --cpus=4 \
+  ${COMPIL_DELAI_S:+--timeout="$COMPIL_DELAI_S"} \
+  -v "$src:/src" -v "$target:/target" -v "$T/oxcad/cargo-registry:/usr/local/cargo/registry" \
+  -w /src -e CARGO_TARGET_DIR=/target localhost/oxcad-compil "$@"

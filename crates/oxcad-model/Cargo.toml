@@ -1,0 +1,6 @@
+[package]
+name = "oxcad-model"
+description = "Types shared by every Oxcad crate: part document, geometry, diagnostics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true

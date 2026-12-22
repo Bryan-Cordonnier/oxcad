@@ -1,0 +1,398 @@
+//! Tree -> [`Part`]: what each block and field means. Everything we do not know is an error, never ignored.
+
+use crate::syntax::{SyntaxKind::*, SyntaxNode, span, tokens};
+use oxcad_model::*;
+use std::collections::HashSet;
+
+/// Words of the language study that have no implementation yet, to tell them from typing mistakes.
+pub(crate) const PLANNED: &[&str] = &[
+    "use",
+    "export",
+    "shell",
+    "cut",
+    "combine",
+    "revolve",
+    "pattern",
+    "rect",
+    "circle",
+    "arc",
+    "repeat",
+    "constrain",
+    "body",
+    "up_to",
+    "only_bodies_of",
+    "head",
+    "diameter",
+    "face",
+    "offset",
+    "centers_of",
+    "intersection_edges",
+];
+
+pub(crate) fn lower(root: &SyntaxNode) -> Result<Part, Vec<Diagnostic>> {
+    let mut lower = Lower { errors: Vec::new() };
+    let part = lower.root(root);
+    match part {
+        Some(part) if lower.errors.is_empty() => Ok(part),
+        _ => Err(lower.errors),
+    }
+}
+
+pub(crate) struct Lower {
+    errors: Vec<Diagnostic>,
+}
+
+pub(crate) fn node_span(node: &SyntaxNode) -> Span {
+    span(node.text_range())
+}
+
+/// Words before the `{` of a block, strings with their quotes.
+pub(crate) fn header(block: &SyntaxNode) -> Vec<String> {
+    let mut words = Vec::new();
+    for element in block.children_with_tokens().take_while(|e| e.kind() != LBrace) {
+        if !element.kind().is_trivia() {
+            words.push(element.to_string());
+        }
+    }
+    words
+}
+
+/// From the first word of a block to the last one before its `{`.
+pub(crate) fn header_span(block: &SyntaxNode) -> Span {
+    let end = block.children_with_tokens().take_while(|e| e.kind() != LBrace).filter(|e| !e.kind().is_trivia()).last();
+    node_span(block).start..end.map_or(node_span(block).end, |e| span(e.text_range()).end)
+}
+
+fn name_of(node: &SyntaxNode) -> Option<String> {
+    (node.kind() == Name).then(|| node.text().to_string())
+}
+
+/// `base.side(c)` -> ("base", "side", ["c"]); `base.start` -> ("base", "start", []).
+fn member_call(node: &SyntaxNode) -> Option<(String, String, Vec<SyntaxNode>)> {
+    let (member, args) = if node.kind() == Call {
+        let mut children = node.children();
+        (children.next()?, children.collect())
+    } else {
+        (node.clone(), Vec::new())
+    };
+    if member.kind() != Member {
+        return None;
+    }
+    let object = name_of(&member.first_child()?)?;
+    Some((object, tokens(&member).last()?.text().to_string(), args))
+}
+
+/// The fields of a block, taken one by one; what is left at the end is unknown.
+pub(crate) struct Fields {
+    owner: String,
+    pub(crate) owner_span: Span,
+    fields: Vec<(String, Span, SyntaxNode)>,
+}
+
+impl Lower {
+    pub(crate) fn error(&mut self, code: &'static str, message: impl Into<String>, span: Span) {
+        self.errors.push(Diagnostic::new(code, message, span));
+    }
+
+    pub(crate) fn unknown(&mut self, what: &str, word: &str, span: Span) {
+        if PLANNED.contains(&word) {
+            self.error("E0103", format!("`{word}` is not supported yet"), span);
+        } else {
+            self.error("E0104", format!("unknown {what} `{word}`"), span);
+        }
+    }
+
+    fn root(&mut self, root: &SyntaxNode) -> Option<Part> {
+        let mut children = root.children();
+        let block = children.next();
+        let Some((block, words)) = block.map(|b| (b.clone(), header(&b))).filter(|(b, words)| {
+            b.kind() == Block && words.len() == 2 && words[0] == "part" && words[1].starts_with('"')
+        }) else {
+            self.error("E0104", "a file starts with `part \"Name\" {`", 0..0);
+            return None;
+        };
+        if let Some(extra) = children.next() {
+            self.error("E0104", "a file contains a single part", node_span(&extra));
+        }
+        let mut part = Part {
+            name: words[1].trim_matches('"').to_string(),
+            material: None,
+            params: Vec::new(),
+            features: Vec::new(),
+        };
+        let mut seen = HashSet::new();
+        for entry in block.children().skip_while(|c| c.kind() == Literal) {
+            let word = tokens(&entry).next().map(|t| t.text().to_string()).unwrap_or_default();
+            let key = match entry.kind() {
+                Block if word != "params" => header(&entry).get(1).cloned().unwrap_or_default(),
+                _ => word.clone(),
+            };
+            if !key.is_empty() && !seen.insert(key.clone()) {
+                self.error("E0106", format!("`{key}` is defined twice"), node_span(&entry));
+            }
+            match (entry.kind(), word.as_str()) {
+                (Field, "units") => {
+                    if let Some(value) = self.field_value(&entry).filter(|v| v.text() != "mm") {
+                        self.error("E0103", "only `units: mm` is supported yet", node_span(&value));
+                    }
+                }
+                (Field, "material") => part.material = self.field_value(&entry).and_then(|v| self.word(&v)),
+                (Block, "params") => part.params = self.params(&entry),
+                (Block, _) => part.features.extend(self.feature(&entry, &word)),
+                _ => self.unknown("entry", &word, node_span(&entry)),
+            }
+        }
+        Some(part)
+    }
+
+    fn field_value(&mut self, field: &SyntaxNode) -> Option<SyntaxNode> {
+        field.first_child()
+    }
+
+    fn params(&mut self, block: &SyntaxNode) -> Vec<Param> {
+        let mut params: Vec<Param> = Vec::new();
+        for entry in block.children() {
+            let name = tokens(&entry).next().map(|t| t.text().to_string()).unwrap_or_default();
+            if entry.kind() != Assign {
+                self.error("E0104", "expected `name = value`", node_span(&entry));
+                continue;
+            }
+            if params.iter().any(|p| p.name == name) {
+                self.error("E0106", format!("parameter `{name}` is defined twice"), node_span(&entry));
+            }
+            if let Some(value) = entry.first_child().and_then(|v| self.expr(&v)) {
+                params.push(Param { name, value });
+            }
+        }
+        params
+    }
+
+    fn feature(&mut self, block: &SyntaxNode, keyword: &str) -> Option<Feature> {
+        let head = header_span(block);
+        if !matches!(keyword, "sketch" | "extrude" | "fillet" | "chamfer" | "hole") {
+            self.unknown("feature", keyword, head);
+            return None;
+        }
+        let words = header(block);
+        if words.len() != 2 || words[1].starts_with(['"', '(']) {
+            self.error("E0104", format!("write `{keyword} name {{`"), head);
+            return None;
+        }
+        let mut fields = self.fields(block, &words[0], head.clone());
+        let kind = match keyword {
+            "sketch" => self.sketch(block, &mut fields).map(FeatureKind::Sketch),
+            "extrude" => self.extrude(&mut fields).map(FeatureKind::Extrude),
+            "hole" => self.hole(&mut fields).map(FeatureKind::Hole),
+            "fillet" => {
+                let edges = self.required(&mut fields, "edges").and_then(|v| self.edges(&v));
+                let radius = self.required(&mut fields, "radius").and_then(|v| self.expr(&v));
+                edges.zip(radius).map(|(edges, radius)| FeatureKind::Fillet { edges, radius })
+            }
+            _ => {
+                let edges = self.required(&mut fields, "edges").and_then(|v| self.edges(&v));
+                let distance = self.required(&mut fields, "distance").and_then(|v| self.expr(&v));
+                edges.zip(distance).map(|(edges, distance)| FeatureKind::Chamfer { edges, distance })
+            }
+        };
+        for (name, span, _) in fields.fields {
+            self.unknown(&format!("field in `{keyword}`:"), &name, span);
+        }
+        Some(Feature { name: words[1].clone(), span: head, kind: kind? })
+    }
+
+    /// Collects `name: value`. Only sketches may contain anything else.
+    fn fields(&mut self, block: &SyntaxNode, owner: &str, owner_span: Span) -> Fields {
+        let mut fields: Vec<(String, Span, SyntaxNode)> = Vec::new();
+        for entry in block.children() {
+            let Some(name) = tokens(&entry).next() else { continue };
+            if entry.kind() != Field {
+                if owner != "sketch" {
+                    self.unknown(&format!("entry in `{owner}`:"), name.text(), node_span(&entry));
+                }
+                continue;
+            }
+            let name_span = span(name.text_range());
+            if fields.iter().any(|f| f.0 == name.text()) {
+                self.error("E0106", format!("field `{}` is given twice", name.text()), name_span);
+            } else if let Some(value) = entry.first_child() {
+                fields.push((name.text().to_string(), name_span, value));
+            }
+        }
+        Fields { owner: owner.to_string(), owner_span, fields }
+    }
+
+    fn optional(&mut self, fields: &mut Fields, name: &str) -> Option<SyntaxNode> {
+        let index = fields.fields.iter().position(|f| f.0 == name)?;
+        Some(fields.fields.remove(index).2)
+    }
+
+    pub(crate) fn required(&mut self, fields: &mut Fields, name: &str) -> Option<SyntaxNode> {
+        let value = self.optional(fields, name);
+        if value.is_none() {
+            self.error("E0104", format!("`{}` needs a field `{name}`", fields.owner), fields.owner_span.clone());
+        }
+        value
+    }
+
+    /// A single word such as `PETG`.
+    fn word(&mut self, value: &SyntaxNode) -> Option<String> {
+        let word = name_of(value);
+        if word.is_none() {
+            self.error("E0105", format!("expected a word, found `{}`", value.text()), node_span(value));
+        }
+        word
+    }
+
+    /// Checks that a field has the only value we support.
+    fn only(&mut self, name: &str, value: &SyntaxNode, supported: &str) -> Option<()> {
+        if value.text() == supported {
+            return Some(());
+        }
+        let message = format!("`{name}: {}` is not supported yet, only `{name}: {supported}`", value.text());
+        self.error("E0103", message, node_span(value));
+        None
+    }
+
+    fn extrude(&mut self, fields: &mut Fields) -> Option<Extrude> {
+        let profile = self.required(fields, "profile");
+        let symmetric = match self.optional(fields, "direction") {
+            Some(value) => self.only("direction", &value, "symmetric").is_some(),
+            None => false,
+        };
+        // `up_to` replaces `distance`: it is reported as unsupported, not as a missing distance.
+        let distance = if fields.fields.iter().any(|f| f.0 == "up_to") {
+            None
+        } else {
+            self.required(fields, "distance").and_then(|v| self.expr(&v))
+        };
+        let profile = profile?;
+        let profile_span = node_span(&profile);
+        Some(Extrude { profile: self.word(&profile)?, profile_span, distance: distance?, symmetric })
+    }
+
+    fn hole(&mut self, fields: &mut Fields) -> Option<Hole> {
+        let face = self.required(fields, "face").and_then(|v| self.face(&v));
+        let at = self.required(fields, "at").and_then(|v| {
+            if v.kind() == List {
+                return v.children().map(|p| self.point(&p)).collect::<Option<Vec<_>>>();
+            }
+            self.error("E0103", "only a list of points `[(u, v), ...]` is supported here yet", node_span(&v));
+            None
+        });
+        let size = self.required(fields, "size");
+        let fit = self.required(fields, "fit");
+        let depth = self.optional(fields, "depth");
+        // Another fit may not need a depth (inserts have their own): report the fit alone.
+        self.only("fit", &fit?, "clearance")?;
+        let Some(depth) = depth else {
+            self.error("E0104", "`hole` needs a field `depth`", fields.owner_span.clone());
+            return None;
+        };
+        self.only("depth", &depth, "through")?;
+        let size = size?;
+        let Some(diameter) = clearance_diameter(&size.text().to_string()) else {
+            self.error("E0105", format!("unknown screw size `{}`", size.text()), node_span(&size));
+            return None;
+        };
+        Some(Hole { face: face?, at: at?, size: size.text().to_string(), diameter })
+    }
+
+    fn face(&mut self, node: &SyntaxNode) -> Option<FaceQuery> {
+        let role = match member_call(node) {
+            Some((feature, role, args)) => match (role.as_str(), args.as_slice()) {
+                ("start", []) if node.kind() == Member => Some((feature, FaceRole::Start)),
+                ("end", []) if node.kind() == Member => Some((feature, FaceRole::End)),
+                ("side", [segment]) => name_of(segment).map(|s| (feature, FaceRole::Side(s))),
+                _ => None,
+            },
+            None => None,
+        };
+        let Some((feature, role)) = role else {
+            let message = "only the faces `name.start`, `name.end` and `name.side(segment)` are supported yet";
+            self.error("E0103", message, node_span(node));
+            return None;
+        };
+        Some(FaceQuery { name: FaceName { feature, role }, span: node_span(node) })
+    }
+
+    /// `a + b` becomes two queries.
+    fn edges(&mut self, node: &SyntaxNode) -> Option<Vec<EdgeQuery>> {
+        let children: Vec<_> = node.children().collect();
+        if node.kind() == Binary && tokens(node).all(|t| t.kind() == Plus) {
+            let mut all = self.edges(&children[0])?;
+            all.extend(self.edges(&children[1])?);
+            return Some(all);
+        }
+        let span = node_span(node);
+        if node.kind() == Call && children[0].text() == "edge_between" && children.len() == 3 {
+            let (a, b) = (self.face(&children[1])?, self.face(&children[2])?);
+            return Some(vec![EdgeQuery { kind: EdgeQueryKind::Between(a.name, b.name), span }]);
+        }
+        if let Some((feature, call, args)) = member_call(node)
+            && let ("edges", [end]) = (call.as_str(), args.as_slice())
+        {
+            let role = match end.text().to_string().as_str() {
+                "start" => Some(FaceRole::Start),
+                "end" => Some(FaceRole::End),
+                _ => None,
+            };
+            if let Some(role) = role {
+                return Some(vec![EdgeQuery { kind: EdgeQueryKind::AllOf(FaceName { feature, role }), span }]);
+            }
+        }
+        let message = "only `edge_between(face, face)`, `name.edges(start)` and `name.edges(end)` are supported yet";
+        self.error("E0103", message, span);
+        None
+    }
+
+    pub(crate) fn point(&mut self, node: &SyntaxNode) -> Option<ExprPoint> {
+        let values: Vec<_> = node.children().collect();
+        if node.kind() == Tuple
+            && let [x, y] = values.as_slice()
+        {
+            let (x, y) = (self.expr(x), self.expr(y));
+            return Some([x?, y?]);
+        }
+        self.error("E0105", format!("expected a point `(x, y)`, found `{}`", node.text()), node_span(node));
+        None
+    }
+
+    fn expr(&mut self, node: &SyntaxNode) -> Option<Expr> {
+        let children: Vec<_> = node.children().collect();
+        let kind = match (node.kind(), children.as_slice()) {
+            (Name, _) => ExprKind::Param(node.text().to_string()),
+            (Literal, _) if tokens(node).all(|t| t.kind() == Number) => {
+                ExprKind::Number(node.text().to_string().parse().ok()?)
+            }
+            (Unary, [value]) => ExprKind::Neg(Box::new(self.expr(value)?)),
+            (Tuple, [value]) if value.kind() != Field => return self.expr(value),
+            (Binary, [left, right]) => {
+                let op = match tokens(node).next()?.kind() {
+                    Plus => BinaryOp::Add,
+                    Minus => BinaryOp::Sub,
+                    Star => BinaryOp::Mul,
+                    _ => BinaryOp::Div,
+                };
+                let (left, right) = (self.expr(left), self.expr(right));
+                ExprKind::Binary(op, Box::new(left?), Box::new(right?))
+            }
+            (Member, _) => {
+                self.error(
+                    "E0103",
+                    format!("`{}`: reading another part is not supported yet", node.text()),
+                    node_span(node),
+                );
+                return None;
+            }
+            _ => {
+                self.error(
+                    "E0105",
+                    format!("expected a number or a calculation, found `{}`", node.text()),
+                    node_span(node),
+                );
+                return None;
+            }
+        };
+        Some(Expr { kind, span: node_span(node) })
+    }
+}

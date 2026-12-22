@@ -1,0 +1,175 @@
+//! Geometry kernel: OpenCascade behind a small C++ facade. No OpenCascade type gets out of this crate.
+//!
+//! Every operation returns a new shape and the origin of each of its faces. Face and edge indices are only
+//! valid for the shape they come from.
+
+use cxx::UniquePtr;
+use oxcad_model::{Cylinder, FaceOrigin, KernelError, Mesh, Point3, Profile};
+use std::collections::HashMap;
+
+#[cxx::bridge(namespace = "oxcad")]
+mod ffi {
+    struct Point {
+        xyz: [f64; 3],
+    }
+    struct Tool {
+        base: Point,
+        direction: Point,
+        radius: f64,
+        height: f64,
+    }
+    enum OriginKind {
+        Unknown,
+        Kept,
+        Edge,
+        Segment,
+        Start,
+        End,
+        Tool,
+    }
+    struct Origin {
+        kind: OriginKind,
+        index: usize,
+    }
+    struct Output {
+        shape: UniquePtr<Shape>,
+        origins: Vec<Origin>,
+    }
+    struct EdgeFaces {
+        faces: [usize; 2],
+    }
+    struct Triangle {
+        points: [u32; 3],
+        face: u32,
+    }
+    struct RawMesh {
+        positions: Vec<Point>,
+        triangles: Vec<Triangle>,
+    }
+
+    unsafe extern "C++" {
+        include!("oxcad-occt/cpp/facade.h");
+        type Shape;
+        fn extrude(points: &[Point], normal: &Point, sweep: &Point) -> Result<Output>;
+        fn fillet(shape: &Shape, edges: &[usize], radius: f64) -> Result<Output>;
+        fn chamfer(shape: &Shape, edges: &[usize], distance: f64) -> Result<Output>;
+        fn drill(shape: &Shape, tools: &[Tool]) -> Result<Output>;
+        fn edges(shape: &Shape) -> Result<Vec<EdgeFaces>>;
+        fn volume(shape: &Shape) -> Result<f64>;
+        fn bounds(shape: &Shape) -> Result<[f64; 6]>;
+        fn tessellate(shape: &Shape, deflection: f64, angle: f64) -> Result<RawMesh>;
+    }
+}
+
+/// A solid. Immutable: operations return a new one.
+pub struct Shape(UniquePtr<ffi::Shape>);
+
+pub struct OpResult {
+    pub shape: Shape,
+    /// One origin per face of `shape`, in face order.
+    pub history: Vec<FaceOrigin>,
+}
+
+fn failed(e: cxx::Exception) -> KernelError {
+    KernelError(e.what().to_owned())
+}
+
+fn finish(output: Result<ffi::Output, cxx::Exception>) -> Result<OpResult, KernelError> {
+    let output = output.map_err(failed)?;
+    let history = output
+        .origins
+        .iter()
+        .map(|o| match o.kind {
+            ffi::OriginKind::Kept => FaceOrigin::Kept(o.index),
+            ffi::OriginKind::Edge => FaceOrigin::Edge(o.index),
+            ffi::OriginKind::Segment => FaceOrigin::Segment(o.index),
+            ffi::OriginKind::Start => FaceOrigin::Start,
+            ffi::OriginKind::End => FaceOrigin::End,
+            ffi::OriginKind::Tool => FaceOrigin::Tool(o.index),
+            _ => FaceOrigin::Unknown,
+        })
+        .collect();
+    Ok(OpResult { shape: Shape(output.shape), history })
+}
+
+/// Extrudes a closed profile along its frame normal, from height `from` to height `to` (`from < to`).
+pub fn extrude(profile: &Profile, from: f64, to: f64) -> Result<OpResult, KernelError> {
+    if profile.segments.len() < 3 {
+        return Err(KernelError("a profile needs at least 3 segments".into()));
+    }
+    let points: Vec<_> = profile
+        .segments
+        .iter()
+        .map(|s| ffi::Point { xyz: profile.frame.point(s.start[0], s.start[1], from) })
+        .collect();
+    let normal = profile.frame.normal;
+    let sweep = normal.map(|c| c * (to - from));
+    finish(ffi::extrude(&points, &ffi::Point { xyz: normal }, &ffi::Point { xyz: sweep }))
+}
+
+impl Shape {
+    pub fn fillet(&self, edges: &[usize], radius: f64) -> Result<OpResult, KernelError> {
+        finish(ffi::fillet(&self.0, edges, radius))
+    }
+
+    pub fn chamfer(&self, edges: &[usize], distance: f64) -> Result<OpResult, KernelError> {
+        finish(ffi::chamfer(&self.0, edges, distance))
+    }
+
+    /// Removes cylinders.
+    pub fn drill(&self, cylinders: &[Cylinder]) -> Result<OpResult, KernelError> {
+        let tools: Vec<_> = cylinders
+            .iter()
+            .map(|c| ffi::Tool {
+                base: ffi::Point { xyz: c.base },
+                direction: ffi::Point { xyz: c.direction },
+                radius: c.radius,
+                height: c.height,
+            })
+            .collect();
+        finish(ffi::drill(&self.0, &tools))
+    }
+
+    /// For each edge, the faces on its two sides (the same face twice on a seam).
+    pub fn edges(&self) -> Result<Vec<[usize; 2]>, KernelError> {
+        Ok(ffi::edges(&self.0).map_err(failed)?.into_iter().map(|e| e.faces).collect())
+    }
+
+    /// Exact volume in mm3.
+    pub fn volume(&self) -> Result<f64, KernelError> {
+        ffi::volume(&self.0).map_err(failed)
+    }
+
+    /// Smallest and largest corner of the bounding box.
+    pub fn bounds(&self) -> Result<[Point3; 2], KernelError> {
+        let [x0, y0, z0, x1, y1, z1] = ffi::bounds(&self.0).map_err(failed)?;
+        Ok([[x0, y0, z0], [x1, y1, z1]])
+    }
+
+    /// Triangles at most `deflection` mm away from the surface, turning at most `angle` radians each.
+    pub fn tessellate(&self, deflection: f64, angle: f64) -> Result<Mesh, KernelError> {
+        let raw = ffi::tessellate(&self.0, deflection, angle).map_err(failed)?;
+        // OpenCascade meshes each face apart, with the same points along shared edges: merge equal points.
+        let mut mesh = Mesh::default();
+        let mut seen = HashMap::new();
+        let merged: Vec<u32> = raw
+            .positions
+            .iter()
+            .map(|p| {
+                let point = p.xyz.map(|c| c as f32 + 0.0); // + 0.0 turns -0.0 into 0.0
+                *seen.entry(point.map(f32::to_bits)).or_insert_with(|| {
+                    mesh.positions.push(point);
+                    mesh.positions.len() as u32 - 1
+                })
+            })
+            .collect();
+        for t in &raw.triangles {
+            let [a, b, c] = t.points.map(|i| merged[i as usize]);
+            if a != b && b != c && c != a {
+                mesh.triangles.push([a, b, c]);
+                mesh.triangle_faces.push(t.face);
+            }
+        }
+        Ok(mesh)
+    }
+}

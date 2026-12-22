@@ -1,0 +1,4 @@
+/target/
+/sortie/
+/.local/
+__pycache__/

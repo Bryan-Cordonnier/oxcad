@@ -1,0 +1,10 @@
+[package]
+name = "oxcad-lang"
+description = "The .part language: lossless parsing, lowering to the document model, text edits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+oxcad-model.workspace = true
+rowan = "0.17"

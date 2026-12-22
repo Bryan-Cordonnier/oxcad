@@ -1,0 +1,65 @@
+// equerre.part — L bracket, 2 x M5 holes per leg
+part "Bracket" {
+    units: mm
+    material: PETG
+
+    params {
+        t = 4          // thickness
+        w = 30         // width
+        leg = 50       // leg length (outside)
+        inner_r = 6    // inner fillet radius
+    }
+
+    // L profile drawn in the side plane (XZ), extruded along Y
+    sketch profile {
+        plane: XZ
+        path {
+            start (0, 0)
+            line a to (leg, 0)        // underside of horizontal leg
+            line b to (leg, t)        // end of horizontal leg
+            line c to (t, t)          // top of horizontal leg
+            line d to (t, leg)        // inner face of vertical leg
+            line e to (0, leg)        // top end of vertical leg
+            line f close              // back of vertical leg
+        }
+    }
+
+    extrude base {
+        profile: profile
+        distance: w
+        direction: symmetric
+    }
+
+    fillet inner_round {
+        edges: edge_between(base.side(c), base.side(d))
+        radius: inner_r
+    }
+
+    fillet outer_round {
+        edges: edge_between(base.side(a), base.side(f))
+        radius: inner_r + t
+    }
+
+    // Two holes in the horizontal leg, positioned in the face frame:
+    // u runs along segment c from its middle, v across the width (0 = mid-plane)
+    hole leg_holes {
+        face: base.side(c)
+        at: [(0, -8), (0, 8)]
+        size: M5
+        fit: clearance
+        depth: through
+    }
+
+    hole wall_holes {
+        face: base.side(d)
+        at: [(0, -8), (0, 8)]
+        size: M5
+        fit: clearance
+        depth: through
+    }
+
+    chamfer soft_edges {
+        edges: base.edges(start) + base.edges(end)
+        distance: 0.6
+    }
+}
