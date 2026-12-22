@@ -467,9 +467,12 @@ fn a_part_from_nothing_to_the_export() {
     w.click("✔ Ajouter");
     assert!(w.text().contains("extrude extrude1"), "{}", w.text());
 
-    // The middle of the view is on the top face.
     w.click("Trous");
-    click_at(&mut w, MIDDLE);
+    // The top face, far from its edges. The middle of the view is on a side.
+    let [x, y, _] = app(&w).camera.project([0., 0., 20.]);
+    click_at(&mut w, MIDDLE + vec2(x, y));
+    let face = app(&w).creating.as_ref().unwrap().face.as_ref().map(ToString::to_string);
+    assert_eq!(face.as_deref(), Some("extrude1.end"));
     w.capture("85-hole");
     w.click("✔ Ajouter");
     assert!(w.text().contains("hole hole1"), "{}", w.text());
