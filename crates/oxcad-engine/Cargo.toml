@@ -9,6 +9,7 @@ license.workspace = true
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 oxcad-model.workspace = true
 oxcad-occt.workspace = true
+oxcad-sketch.workspace = true
 
 [dev-dependencies]
 oxcad-lang.workspace = true

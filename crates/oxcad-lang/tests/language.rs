@@ -88,10 +88,7 @@ fn unsupported_constructs_are_named_with_their_position() {
         ),
         (
             SPOOL,
-            &[
-                "error E0103 at x.part:13:9: `rect` is not supported yet",
-                "error E0103 at x.part:19:9: `circle` is not supported yet",
-            ],
+            &["error E0103 at x.part:13:9: `rect` is not supported yet"],
         ),
     ] {
         let errors = errors(text);
