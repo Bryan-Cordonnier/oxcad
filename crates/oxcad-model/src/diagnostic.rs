@@ -8,15 +8,22 @@ pub struct Diagnostic {
     pub message: String,
     pub span: Span,
     pub hint: Option<String>,
+    /// The largest value accepted there, in mm or degrees, when it is known: for a dimension that is too large.
+    pub limit: Option<f64>,
 }
 
 impl Diagnostic {
     pub fn new(code: &'static str, message: impl Into<String>, span: Span) -> Self {
-        Self { code, message: message.into(), span, hint: None }
+        Self { code, message: message.into(), span, hint: None, limit: None }
     }
 
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
+        self
+    }
+
+    pub fn with_limit(mut self, limit: f64) -> Self {
+        self.limit = Some(limit);
         self
     }
 
