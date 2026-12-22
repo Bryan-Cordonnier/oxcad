@@ -238,7 +238,7 @@ pub fn is_internal(word: &str, part: Option<&Part>) -> bool {
         }
     }
     // Plain words of the window ("First wall") or of the comments of the examples, which are also names there.
-    names.retain(|n| !["wall", "axle", "plate"].contains(&n.as_str()));
+    names.retain(|n| !["wall", "axle", "plate", "back", "corner", "origin"].contains(&n.as_str()));
     // Comments are the words of the user, `Profile` or `Width` in them is no leak: compare exact words.
     let leak = word.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| names.iter().any(|n| n == w));
     leak || ["_", "`", "E0", "side(", "edge_between", ".part", "{", ";", "["].iter().any(|c| word.contains(c))
