@@ -203,6 +203,7 @@ dependencies = [
  "oxcad-lang",
  "oxcad-model",
  "oxcad-occt",
+ "oxcad-sketch",
 ]
 
 [[package]]

@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 oxcad-model.workspace = true
 oxcad-occt.workspace = true
+oxcad-sketch.workspace = true
 
 [dev-dependencies]
 oxcad-lang.workspace = true
