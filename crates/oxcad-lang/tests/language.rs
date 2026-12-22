@@ -76,7 +76,6 @@ fn unsupported_constructs_are_named_with_their_position() {
             BOX,
             &[
                 "error E0103 at x.part:17:9: `rect` is not supported yet",
-                "error E0103 at x.part:30:5: `shell` is not supported yet",
                 "error E0103 at x.part:62:16: only the planes XY, XZ and YZ are supported yet",
             ][..],
         ),

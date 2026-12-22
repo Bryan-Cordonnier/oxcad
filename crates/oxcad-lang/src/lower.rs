@@ -8,14 +8,12 @@ use std::collections::HashSet;
 pub(crate) const PLANNED: &[&str] = &[
     "use",
     "export",
-    "shell",
     "pattern",
     "rect",
     "circle",
     "arc",
     "repeat",
     "constrain",
-    "only_bodies_of",
     "diameter",
     "face",
     "offset",
@@ -161,7 +159,7 @@ impl Lower {
 
     fn feature(&mut self, block: &SyntaxNode, keyword: &str) -> Option<Feature> {
         let head = header_span(block);
-        if !matches!(keyword, "sketch" | "extrude" | "fillet" | "chamfer" | "hole" | "combine" | "cut" | "revolve") {
+        if !matches!(keyword, "sketch" | "extrude" | "fillet" | "chamfer" | "hole" | "combine" | "cut" | "revolve" | "shell") {
             self.unknown("feature", keyword, head);
             return None;
         }
@@ -175,6 +173,14 @@ impl Lower {
             "sketch" => self.sketch(block, &mut fields).map(FeatureKind::Sketch),
             "extrude" => self.extrude(&mut fields).map(FeatureKind::Extrude),
             "cut" => self.cut(&mut fields).map(FeatureKind::Cut),
+            "shell" => {
+                let open_faces = self.required(&mut fields, "open_faces").and_then(|v| self.list(&v, Self::face));
+                let thickness = self.required(&mut fields, "thickness").and_then(|v| self.expr(&v));
+                let only = self.optional(&mut fields, "only_bodies_of").map(|v| self.reference(&v));
+                let only = if let Some(only) = only { Some(only?) } else { None };
+                let shell = open_faces.zip(thickness);
+                shell.map(|(open_faces, thickness)| FeatureKind::Shell(Shell { open_faces, thickness, only }))
+            }
             "revolve" => self.revolve(&mut fields).map(FeatureKind::Revolve),
             "combine" => self.combine(&mut fields).map(FeatureKind::Combine),
             "hole" => self.hole(&mut fields).map(FeatureKind::Hole),
@@ -460,13 +466,14 @@ impl Lower {
                     let name = matches!(segment.kind(), Name | Member).then(|| segment.text().to_string());
                     name.map(|s| (feature, FaceRole::Side(s)))
                 }
+                ("inside", [face]) => Some((feature, FaceRole::Inside(Box::new(self.face(face)?.name)))),
                 _ => None,
             },
             None => None,
         };
         let Some((feature, role)) = role else {
-            let message = "only the faces `name.start`, `name.end`, `name.side(segment)` and \
-                           `name.face(edge_between(a, b))` are supported yet";
+            let message = "only the faces `name.start`, `name.end`, `name.side(segment)`, \
+                           `name.inside(face)` and `name.face(edge_between(a, b))` are supported yet";
             self.error("E0103", message, node_span(node));
             return None;
         };

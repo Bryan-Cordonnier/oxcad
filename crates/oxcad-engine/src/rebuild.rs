@@ -182,7 +182,11 @@ fn rebuild(
                 let head = hole.countersink.map_or(String::new(), |d| format!(", countersunk d {d}"));
                 format!("{count} hole(s) {}, d {} {depth}{head}", hole.size, hole.diameter)
             }
-            FeatureKind::Shell(_) => return Err(unsupported("`shell`", feature)),
+            FeatureKind::Shell(shell) => {
+                let thickness = values.positive("the thickness", &shell.thickness)?;
+                bodies.shell(feature, shell, thickness)?;
+                format!("walls of {thickness} mm, {} open face(s)", shell.open_faces.len())
+            }
         };
         let volume = bodies.volume().map_err(kernel)?;
         features.push(FeatureReport { name: name.to_string(), detail, volume_change: volume - before });
@@ -286,10 +290,6 @@ fn axis_in(frame: &Frame, revolve: &Revolve) -> Result<(Point2, Point2), Diagnos
 fn removes_nothing(feature: &Feature) -> Diagnostic {
     Diagnostic::new("E0502", format!("`{}` removes no material", feature.name), feature.span.clone())
         .with_hint("a cut goes against the normal of its sketch; `direction: reverse` turns it around")
-}
-
-fn unsupported(what: &str, feature: &Feature) -> Diagnostic {
-    Diagnostic::new("E0103", format!("{what} is not supported yet"), feature.span.clone())
 }
 
 fn kernel_error(feature: &Feature, e: KernelError) -> Diagnostic {
@@ -490,6 +490,25 @@ impl Bodies<'_> {
             }
         }
         Ok(())
+    }
+
+    fn shell(&mut self, feature: &Feature, shell: &Shell, thickness: f64) -> Result<(), Diagnostic> {
+        self.needed(feature)?;
+        let index = self.with_face(&shell.open_faces[0])?;
+        let Some(only) = &shell.only else {
+            self.list[index].solid = self.list[index].solid.shell(feature, shell, thickness)?;
+            return Ok(());
+        };
+        // Hollow the extrusion alone, as it was made; what that removes from it is then removed from the body.
+        let Some(Extrusion { profiles, from, to }) = self.extrusions.get(only.name.as_str()) else {
+            let message = format!("there is no extrusion `{}` above", only.name);
+            return Err(Diagnostic::new("E0201", message, only.span.clone()));
+        };
+        let alone = Feature { name: only.name.clone(), ..feature.clone() };
+        let mut inside = sweep(&alone, profiles, |p| extrude(p, *from, *to))?;
+        let walls = inside.shell(feature, shell, thickness)?;
+        inside.cut(feature, &walls)?;
+        if self.list[index].solid.cut(feature, &inside)? { Ok(()) } else { Err(removes_nothing(feature)) }
     }
 
     /// Drills screw holes. Returns their number.
@@ -696,6 +715,21 @@ impl Solid {
     fn become_result(&mut self, feature: &Feature, op: OpResult, other: &[FaceName]) {
         let names = after(&op.history, &feature.name, &[&self.names[..], other].concat(), &[], None);
         *self = Solid { shape: op.shape, names };
+    }
+
+    fn shell(&self, feature: &Feature, shell: &Shell, thickness: f64) -> Result<Solid, Diagnostic> {
+        let kernel = |e: KernelError| kernel_error(feature, e);
+        if self.shape.solids().map_err(kernel)? > 1 {
+            let message = "this body is in several separate pieces: only one piece can be hollowed at a time";
+            return Err(Diagnostic::new("E0506", message, feature.span.clone()));
+        }
+        let open = shell.open_faces.iter().map(|f| find_face(&self.names, f)).collect::<Result<Vec<_>, _>>()?;
+        let op = self.shape.shell(&open, thickness).map_err(|e| {
+            let message = format!("walls of {thickness} mm do not fit in this body ({e})");
+            Diagnostic::new("E0506", message, shell.thickness.span.clone()).with_hint("try a smaller thickness")
+        })?;
+        let names = after(&op.history, &feature.name, &self.names, &[], None);
+        Ok(Solid { shape: op.shape, names })
     }
 
     /// Widens the mouth of the holes of `feature` on this face into a 90 degree cone, which is a chamfer.
