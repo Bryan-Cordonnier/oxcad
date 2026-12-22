@@ -1,0 +1,18 @@
+[package]
+name = "oxcad-ui"
+description = "The Oxcad window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe = "0.38.1"
+# These fonts have the marks ✔ and ✖.
+egui = { version = "0.38.1", features = ["monochrome_emoji_fonts"] }
+oxcad-engine.workspace = true
+oxcad-lang.workspace = true
+oxcad-model.workspace = true
+rfd = "0.18"
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["eframe", "snapshot", "wgpu"] }

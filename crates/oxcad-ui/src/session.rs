@@ -1,0 +1,320 @@
+//! What the user is doing, without any screen: the open part, the rebuild in progress, the function being edited.
+//! The panels only draw this and call its methods.
+
+use crate::document::{Document, SaveError, write_atomic};
+use crate::scene::{Scene, Selection};
+use crate::words::Names;
+use crate::worker::{self, Reply, Request};
+use oxcad_model::*;
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender};
+
+/// Where a number is written in the part.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Slot {
+    Param(String),
+    /// Feature, then field.
+    Field(String, &'static str),
+    /// Feature, hole, then 0 along or 1 across.
+    HoleAt(String, usize, usize),
+}
+
+/// The user typed a number over a value that follows a parameter or a calculation: we ask, never decide.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Question {
+    pub slot: Slot,
+    pub value: f64,
+    /// The parameter that can be changed instead, for the whole part.
+    pub param: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Params,
+    Feature(String),
+}
+
+pub struct Editing {
+    pub target: Target,
+    /// Where ✖ goes back to.
+    before: String,
+    pub question: Option<Question>,
+}
+
+pub struct Session {
+    pub document: Option<Document>,
+    /// The last valid rebuild, kept while the current text does not build.
+    pub scene: Option<Arc<Scene>>,
+    /// Why the current text does not build.
+    pub build_error: Option<Diagnostic>,
+    pub save_error: Option<SaveError>,
+    pub selection: Option<Selection>,
+    pub editing: Option<Editing>,
+    revision: u64,
+    done: u64,
+    requests: Sender<Request>,
+    replies: Receiver<Reply>,
+}
+
+impl Session {
+    /// `wake` is called from another thread when a rebuild ends.
+    pub fn new(wake: impl Fn() + Send + 'static) -> Self {
+        let (requests, replies) = worker::start(wake);
+        Self {
+            document: None,
+            scene: None,
+            build_error: None,
+            save_error: None,
+            selection: None,
+            editing: None,
+            revision: 0,
+            done: 0,
+            requests,
+            replies,
+        }
+    }
+
+    pub fn open(&mut self, path: &Path) -> io::Result<()> {
+        let document = Document::open(path)?;
+        self.document = Some(document);
+        self.scene = None;
+        self.save_error = None;
+        self.selection = None;
+        self.editing = None;
+        self.rebuild();
+        Ok(())
+    }
+
+    pub fn part(&self) -> Option<&Part> {
+        self.document.as_ref()?.part().ok()
+    }
+
+    /// Names in words of the current text.
+    pub fn names(&self) -> Option<Names> {
+        Some(Names::new(self.document.as_ref()?.text(), self.part()?))
+    }
+
+    pub fn is_rebuilding(&self) -> bool {
+        self.done != self.revision
+    }
+
+    /// The scene shows the current text.
+    pub fn is_up_to_date(&self) -> bool {
+        self.scene.is_some() && !self.is_rebuilding() && self.build_error.is_none()
+    }
+
+    pub fn is_saved(&self) -> bool {
+        self.document.as_ref().is_none_or(Document::is_saved)
+    }
+
+    /// Takes the finished rebuild, if any. Says whether the scene changed.
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(reply) = self.replies.try_recv() {
+            // An older text, or another part.
+            if reply.revision != self.revision {
+                continue;
+            }
+            self.done = reply.revision;
+            match reply.result {
+                Ok(scene) => {
+                    // Chosen by name, so it survives; forgotten when it no longer exists.
+                    self.selection = self.selection.take().filter(|s| scene.find(s).is_some());
+                    self.scene = Some(scene);
+                    self.build_error = None;
+                    changed = true;
+                }
+                Err(error) => self.build_error = Some(error),
+            }
+        }
+        changed
+    }
+
+    fn rebuild(&mut self) {
+        self.revision += 1;
+        self.build_error = None;
+        let Some(document) = &self.document else { return };
+        match document.part() {
+            Ok(part) => {
+                let request =
+                    Request { revision: self.revision, text: document.text().to_string(), part: part.clone() };
+                self.requests.send(request).expect("the rebuild thread never ends before the window");
+            }
+            Err(error) => {
+                self.build_error = Some(error.clone());
+                self.done = self.revision;
+            }
+        }
+    }
+
+    pub fn save(&mut self, force: bool) {
+        if let Some(document) = &mut self.document {
+            self.save_error = document.save(force).err();
+        }
+    }
+
+    fn changed(&mut self) {
+        self.save(false);
+        self.rebuild();
+    }
+
+    pub fn undo(&mut self) {
+        if self.document.as_mut().is_some_and(Document::undo) {
+            self.drop_missing_target();
+            self.changed();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if self.document.as_mut().is_some_and(Document::redo) {
+            self.drop_missing_target();
+            self.changed();
+        }
+    }
+
+    fn drop_missing_target(&mut self) {
+        let exists = |target: &Target| match target {
+            Target::Params => true,
+            Target::Feature(name) => self.feature(name).is_some(),
+        };
+        if self.editing.as_ref().is_some_and(|e| !exists(&e.target)) {
+            self.editing = None;
+        } else if let Some(editing) = &mut self.editing {
+            editing.question = None;
+        }
+    }
+
+    pub fn feature(&self, name: &str) -> Option<&Feature> {
+        self.part()?.features.iter().find(|f| f.name == name)
+    }
+
+    /// Opens the settings of a function. Refused while a question waits for its answer.
+    pub fn edit(&mut self, target: Target) {
+        if self.question().is_some() || self.part().is_none() {
+            return;
+        }
+        let before = self.document.as_ref().map(|d| d.text().to_string()).unwrap_or_default();
+        self.editing = Some(Editing { target, before, question: None });
+    }
+
+    pub fn question(&self) -> Option<&Question> {
+        self.editing.as_ref()?.question.as_ref()
+    }
+
+    pub fn accept(&mut self) {
+        if self.question().is_none() {
+            self.editing = None;
+        }
+    }
+
+    /// Back to the values found when the settings were opened, as one step that can be undone.
+    pub fn cancel(&mut self) {
+        if let (Some(editing), Some(document)) = (self.editing.take(), &mut self.document)
+            && document.replace(editing.before)
+        {
+            self.changed();
+        }
+    }
+
+    /// Escape: first forgets the question, then closes the settings.
+    pub fn back(&mut self) {
+        match &mut self.editing {
+            Some(Editing { question: question @ Some(_), .. }) => *question = None,
+            Some(_) => self.editing = None,
+            None => self.selection = None,
+        }
+    }
+
+    pub fn expr(&self, slot: &Slot) -> Option<&Expr> {
+        let (feature, field) = match slot {
+            Slot::Param(name) => return self.part()?.params.iter().find(|p| p.name == *name).map(|p| &p.value),
+            Slot::Field(feature, field) => (feature, *field),
+            Slot::HoleAt(feature, hole, axis) => {
+                return match &self.feature(feature)?.kind {
+                    FeatureKind::Hole(h) => h.at.get(*hole)?.get(*axis),
+                    _ => None,
+                };
+            }
+        };
+        match (&self.feature(feature)?.kind, field) {
+            (FeatureKind::Extrude(e), "distance") => Some(&e.distance),
+            (FeatureKind::Fillet { radius, .. }, "radius") => Some(radius),
+            (FeatureKind::Chamfer { distance, .. }, "distance") => Some(distance),
+            _ => None,
+        }
+    }
+
+    pub fn value(&self, slot: &Slot) -> Option<f64> {
+        // When a parameter is wrong, the plain numbers can still be shown and corrected.
+        let values = Values::new(&self.part()?.params).or_else(|_| Values::new(&[])).ok()?;
+        values.eval(self.expr(slot)?).ok()
+    }
+
+    /// The user typed a number.
+    pub fn enter(&mut self, slot: Slot, value: f64) {
+        let Some(expr) = self.expr(&slot) else { return };
+        if is_number(expr) {
+            return self.write(&slot, value);
+        }
+        let param = match &expr.kind {
+            ExprKind::Param(name) if self.expr(&Slot::Param(name.clone())).is_some_and(is_number) => Some(name.clone()),
+            _ => None,
+        };
+        if let Some(editing) = &mut self.editing {
+            editing.question = Some(Question { slot, value, param });
+        }
+    }
+
+    /// Answers the question: changes the parameter for the whole part, or replaces the link by the number.
+    pub fn answer(&mut self, everywhere: bool) {
+        let Some(question) = self.editing.as_mut().and_then(|e| e.question.take()) else { return };
+        let slot = match question.param {
+            Some(param) if everywhere => Slot::Param(param),
+            _ => question.slot,
+        };
+        self.write(&slot, question.value);
+    }
+
+    fn write(&mut self, slot: &Slot, value: f64) {
+        let value = value.to_string();
+        let span = self.expr(slot).map(|e| e.span.clone());
+        let (Some(document), Some(span)) = (&mut self.document, span) else { return };
+        let result = match slot {
+            Slot::Param(name) => document.set("params", name, &value),
+            Slot::Field(feature, field) => document.set(feature, field, &value),
+            Slot::HoleAt(feature, ..) => document.set_in_list(feature, "at", &span, &value),
+        };
+        self.finish(result);
+    }
+
+    pub fn set_hole_size(&mut self, feature: &str, size: &str) {
+        let Some(document) = &mut self.document else { return };
+        let result = document.set(feature, "size", size);
+        self.finish(result);
+    }
+
+    fn finish(&mut self, result: Result<bool, Diagnostic>) {
+        match result {
+            Ok(true) => self.changed(),
+            Ok(false) => {}
+            // The text is untouched; not expected for a number in a part that loads.
+            Err(error) => self.build_error = Some(error),
+        }
+    }
+}
+
+fn is_number(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Number(_) => true,
+        ExprKind::Neg(value) => is_number(value),
+        _ => false,
+    }
+}
+
+pub fn export_stl(scene: &Scene, path: &Path) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    oxcad_engine::write_stl(&scene.mesh, &mut bytes)?;
+    write_atomic(path, &bytes)
+}

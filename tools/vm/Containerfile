@@ -5,6 +5,8 @@ FROM localhost/atmosphere-compil-debian:1.100.0
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libocct-visualization-dev \
         libocct-foundation-dev libocct-modeling-data-dev libocct-modeling-algorithms-dev \
+        mesa-vulkan-drivers xvfb xauth \
     && rm -rf /var/lib/apt/lists/*
+# mesa-vulkan-drivers (software Vulkan) and xvfb: the interface is tested without a screen.
 # No sccache: its cache belongs to Atmosphere.
 ENV RUSTC_WRAPPER= CARGO_BUILD_JOBS=4
