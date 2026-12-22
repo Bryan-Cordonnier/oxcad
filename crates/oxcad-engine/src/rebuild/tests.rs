@@ -87,7 +87,10 @@ fn spool_volume(lower: f64) -> f64 {
 #[test]
 fn example_3_refuses_a_line_contact_then_builds() {
     let error = spool(SPOOL, 0.).err().unwrap();
-    assert!(error.contains("error E0412 at x.part:") && error.contains("`axle` and body `plate` touch only"), "{error}");
+    assert!(
+        error.contains("error E0412 at x.part:") && error.contains("`axle` and body `plate` touch only"),
+        "{error}"
+    );
 
     let without_fillet = SPOOL.split("    fillet axle_root").next().unwrap().to_string() + "}\n";
     let b = spool(&without_fillet, 2.).unwrap();
@@ -197,7 +200,13 @@ fn example_2_box_keeps_its_volume_and_names_when_it_changes() {
         (80., 40., 24., 2.4, ""),
         (80., 50., 36., 1.6, ""),
         // A hole through the block before it is hollowed.
-        (80., 50., 30., 2., "hole early { face: shell_block.end, at: [(0, 0)], size: M4, fit: clearance, depth: through }\n"),
+        (
+            80.,
+            50.,
+            30.,
+            2.,
+            "hole early { face: shell_block.end, at: [(0, 0)], size: M4, fit: clearance, depth: through }\n",
+        ),
     ] {
         let text = replace(
             BOX,

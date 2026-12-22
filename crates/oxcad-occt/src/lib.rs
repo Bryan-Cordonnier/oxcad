@@ -76,13 +76,7 @@ mod ffi {
         include!("oxcad-occt/cpp/facade.h");
         type Shape;
         fn extrude(segments: &[Segment], normal: &Point, sweep: &Point) -> Result<Output>;
-        fn revolve(
-            segments: &[Segment],
-            normal: &Point,
-            origin: &Point,
-            axis: &Point,
-            angle: f64,
-        ) -> Result<Output>;
+        fn revolve(segments: &[Segment], normal: &Point, origin: &Point, axis: &Point, angle: f64) -> Result<Output>;
         fn fillet(shape: &Shape, edges: &[usize], radius: f64) -> Result<Output>;
         fn chamfer(shape: &Shape, edges: &[usize], distance: f64) -> Result<Output>;
         fn shell(shape: &Shape, open: &[usize], thickness: f64) -> Result<Output>;

@@ -5,19 +5,8 @@ use oxcad_model::*;
 use std::collections::HashSet;
 
 /// Words of the language study that have no implementation yet, to tell them from typing mistakes.
-pub(crate) const PLANNED: &[&str] = &[
-    "use",
-    "export",
-    "pattern",
-    "rect",
-    "circle",
-    "arc",
-    "repeat",
-    "constrain",
-    "diameter",
-    "face",
-    "offset",
-];
+pub(crate) const PLANNED: &[&str] =
+    &["use", "export", "pattern", "rect", "circle", "arc", "repeat", "constrain", "diameter", "face", "offset"];
 
 /// Gives the text of another file.
 pub(crate) type Read<'a> = &'a dyn Fn(&str) -> Result<String, String>;
@@ -203,7 +192,10 @@ impl Lower {
 
     fn feature(&mut self, block: &SyntaxNode, keyword: &str) -> Option<Feature> {
         let head = header_span(block);
-        if !matches!(keyword, "sketch" | "extrude" | "fillet" | "chamfer" | "hole" | "combine" | "cut" | "revolve" | "shell") {
+        if !matches!(
+            keyword,
+            "sketch" | "extrude" | "fillet" | "chamfer" | "hole" | "combine" | "cut" | "revolve" | "shell"
+        ) {
             self.unknown("feature", keyword, head);
             return None;
         }

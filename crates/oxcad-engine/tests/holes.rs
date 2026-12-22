@@ -30,7 +30,8 @@ fn diameters_of_the_tables() {
         ("M8", "tap", 6.8),
         ("M3", "heat_insert", 4.0),
     ] {
-        let b = built(&(plate() + &hole("plate.end", "[(20, 15)]", &format!("size: {size}, fit: {fit}, depth: through"))));
+        let b =
+            built(&(plate() + &hole("plate.end", "[(20, 15)]", &format!("size: {size}, fit: {fit}, depth: through"))));
         close(b.report.volume, 12_000. - disc(diameter) * 10.);
     }
 }
@@ -46,7 +47,8 @@ fn blind_holes_and_their_floor() {
     let b = built(&(plate() + &hole("plate.start", "[(10, 5)]", "size: M3, fit: heat_insert")));
     close(b.report.volume, 12_000. - disc(4.) * 6.);
     assert_middle(&b, "h.floor[0]", [10., 5., 6.]);
-    let error = fails(&(plate() + &hole("plate.end", "[(10, 5), (90, 5)]", "size: M5, fit: tap, depth: 6")), "E0502", "90, 5");
+    let error =
+        fails(&(plate() + &hole("plate.end", "[(10, 5), (90, 5)]", "size: M5, fit: tap, depth: 6")), "E0502", "90, 5");
     assert!(error.contains("hole 2 removes no material"), "{error}");
     fails(&(plate() + &hole("plate.end", "[(10, 5)]", "size: M5, fit: tap, depth: 0")), "E0203", "0");
 }
@@ -65,7 +67,8 @@ fn holes_on_other_flat_faces() {
     let error = plate() + chamfer + &hole(slanted, "[(15, 40)]", screw);
     fails(&error, "E0502", "15, 40");
     // The bottom of a pocket, in the axes of the sketch of the cut.
-    let pocket = plate() + &rect("s", "XY", [5., 5., 25., 25.]) + "cut p { profile: s, depth: 5, direction: reverse }\n";
+    let pocket =
+        plate() + &rect("s", "XY", [5., 5., 25., 25.]) + "cut p { profile: s, depth: 5, direction: reverse }\n";
     let b = built(&(pocket + &hole("p.end", "[(15, 10)]", screw)));
     close(b.report.volume, 12_000. - 2_000. - removed);
     assert_middle(&b, "h.floor[0]", [15., 10., 8.]);

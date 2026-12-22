@@ -3,7 +3,7 @@
 Read this before changing anything another agent uses. The architecture study explains why; this file says what holds.
 
 ```
-text --oxcad-lang--> Part --oxcad-engine--> Build { shape, mesh, face_names, report } --> STL
+text --oxcad-lang--> Part --oxcad-engine--> Build { shape, bodies, mesh, face_names, report } --> STL, 3MF
                                |
                                +--> oxcad-occt (C++ facade, OpenCascade)
 oxcad-model: the types all of them share        oxcad-cli: the `oxcad` command
@@ -33,7 +33,11 @@ oxcad-model: the types all of them share        oxcad-cli: the `oxcad` command
 This form has a single reading: no choice between the short and the long arc, and a full circle is one arc of 2 pi (its
 start is any point of it). The kernel refuses a gap over 1e-7 mm, an `end` that is not on the arc, and a contour without
 surface. A contour may turn either way. An arc gives one curved face, named `feature.side(segment)` like a flat one, and
-that name survives drilling, fillets and chamfers. The language cannot write arcs yet, and holes only go on flat sides.
+that name survives drilling, fillets and chamfers. The language cannot write arcs yet.
+
+A sketch may give several contours: the engine handles a list of `Profile` in one frame, apart from each other (a contour
+inside another one is refused, `E0507`). `sketch::profile` still returns one; `build` in `rebuild.rs` is the only place
+to change. Name the sides of a rectangle `r.bottom`: the language reads `side(r.bottom)`.
 
 ### What the interface reads in `Build`
 
@@ -48,27 +52,50 @@ that name survives drilling, fillets and chamfers. The language cannot write arc
 - `edges[e]` with twice the same face is the seam of a cylinder: neither drawn nor picked.
 - `edge_query(e)` is `None` when the text could not find that edge again without a doubt. A face name present twice in
   `face_names`, or `unnamed`, is in the same case: refuse the choice, say why.
+- `bodies`: one entry per body, with its name and its triangles. A finished part has `report.pieces == 1`; otherwise ask
+  before an export (decision of 20/12).
+- A parameter whose name has a dot (`box.wall`) comes from a `use`: show it, never edit it.
 - Face and edge numbers change at each rebuild: keep names, never numbers.
-- The language reads `start`, `end` and `side(...)`. It answers `E0103` to `bore[...]` and to fillet faces, for now.
+- The language reads `start`, `end`, `side(...)`, `inside(...)` (shell) and `face(edge_between(...))` (fillet, chamfer,
+  countersink). It answers an error to `bore[...]` and `floor[...]` (bottom of a blind hole), for now.
 
 ## Entry points
 
 - `oxcad_lang::parse(text)`: lossless tree, never fails. `load(text) -> Result<Part, Vec<Diagnostic>>`.
+- `oxcad_lang::load_with(text, read)`: the same for a part with `use`; `read` returns the text of the other file.
 - `oxcad_lang::set_value(text, block, name, value)`: replaces one value. The text is the only truth: the interface
   edits text, then reloads and rebuilds. It never edits a `Part`.
 - `oxcad_engine::build(&Part) -> Result<Build, Diagnostic>`: full rebuild, stops at the first error. `Shape` cannot
   change thread, so run `build` on a worker thread and send `mesh`, `face_names`, `edges` and `report` back.
 - `oxcad_engine::sketch::profile` (internal): the only door between sketch code and the engine.
-- `oxcad_occt`: `extrude`, `Shape::{fillet, chamfer, drill, edges, volume, bounds, tessellate}`.
+- `oxcad_engine::write_stl(&Mesh, out)`, `write_3mf(&Build, out)`: the 3MF has one object per body.
+- `oxcad_occt`: `extrude`, `revolve`, `Shape::{fillet, chamfer, shell, drill, fuse, cut, common, first_wall, group,
+  solids, edges, plane, volume, bounds, tessellate}`.
 
 ## Rules of the language
 
 - Lengths in mm. A parameter only uses parameters above it. No loops, no conditions.
 - Sketch planes: x, y are the axes named by the plane, so the normal is +Z for XY, -Y for XZ, +X for YZ.
 - `start` is the extrusion end at the low side along that normal, `end` the high side.
-- Holes on `name.side(segment)`: u from the **middle** of the sketch segment, in its direction; v from the middle of
-  the extrusion, along the sketch normal. Later fillets do not move them. `depth: through` crosses the whole body.
-- A query that finds no face, or several, is an error. The engine never picks one.
+- Holes go on any flat face the language can name. Later features do not move them. `depth: through` crosses the whole
+  body. Positions `(u, v)`:
+  - on `name.side(segment)`: u from the **middle** of the sketch segment, in its direction; v from the middle of the
+    extrusion, along the sketch normal;
+  - on `name.start` and `name.end` of an extrusion or a cut: the axes of its sketch;
+  - elsewhere: from the point of the plane nearest to the origin of the part, u level and v upwards (X and Y when the
+    face is level).
+- A body is named after the feature that created it, or by `body: new "name"`. By default an extrusion or a revolution
+  merges with every body it touches; the first one keeps its name. `combine` (`union`, `subtract`, `intersect`) uses up
+  its tools. A contact along an edge or at a point is `E0412`.
+- `cut` goes against the normal of its sketch, into the matter when the sketch is on a face; `direction: reverse` turns
+  it around, `depth: through` cuts on both sides, `through_next` stops behind the first wall. Its faces are named like
+  those of the extrusion that would fill it.
+- `revolve name { profile: s, axis: Z, angle: 90 }`: `X`, `Y` or `Z` of the part, in the sketch plane; degrees,
+  counter-clockwise around the axis; a full turn without `angle`.
+- `shell ... only_bodies_of: name` hollows that extrusion as if it was alone: it keeps a wall against its neighbours.
+- A query that finds no face, or several, is an error. The engine never picks one. `up_to` and `hole` accept a face
+  that was cut in several parts: they only need its plane.
+- Faces of different features stay apart even when they are in the same plane: each keeps its name.
 - What is not implemented is error `E0103`, never ignored.
 
 ## Error codes (stable, never reused)

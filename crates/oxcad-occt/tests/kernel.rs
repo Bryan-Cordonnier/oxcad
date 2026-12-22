@@ -273,10 +273,8 @@ fn revolution_volumes_and_history() {
     let op = revolve(&torus, [0., 0.], [0., 1.], TAU).unwrap();
     close(op.shape.volume().unwrap(), 2. * PI * PI * 20. * 25.);
     assert!(op.shape.tessellate(0.05, 0.2).unwrap().is_watertight());
-    let half_disc = profile(vec![
-        Segment::arc("round", [0., -10.], [0., 0.], PI),
-        Segment::line("axis", [0., 10.], [0., -10.]),
-    ]);
+    let half_disc =
+        profile(vec![Segment::arc("round", [0., -10.], [0., 0.], PI), Segment::line("axis", [0., 10.], [0., -10.])]);
     let op = revolve(&half_disc, [0., 0.], [0., 1.], TAU).unwrap();
     close(op.shape.volume().unwrap(), 4000. / 3. * PI);
     assert_eq!(op.history, [FaceOrigin::Segment(0)]);

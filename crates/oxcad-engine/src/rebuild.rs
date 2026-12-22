@@ -195,12 +195,7 @@ fn rebuild(
 }
 
 /// Meshes and measures the finished bodies.
-fn finish(
-    part: &Part,
-    bodies: Bodies,
-    features: Vec<FeatureReport>,
-    end_of_part: Span,
-) -> Result<Build, Diagnostic> {
+fn finish(part: &Part, bodies: Bodies, features: Vec<FeatureReport>, end_of_part: Span) -> Result<Build, Diagnostic> {
     let kernel = |e: KernelError| Diagnostic::new("E0501", format!("geometry kernel: {e}"), end_of_part.clone());
     let mut whole: Option<Shape> = None;
     let mut mesh = Mesh::default();
@@ -366,9 +361,10 @@ impl Bodies<'_> {
             }
             EdgeQueryKind::Intersection(feature) => {
                 let new = |name| self.merges.get(feature).is_some_and(|m| m.iter().any(|[_, new]| new.contains(name)));
-                self.list.iter().position(|b| b.solid.names.iter().any(new)).ok_or_else(|| {
-                    Diagnostic::new("E0403", format!("`{feature}` was not merged with anything"), span)
-                })
+                self.list
+                    .iter()
+                    .position(|b| b.solid.names.iter().any(new))
+                    .ok_or_else(|| Diagnostic::new("E0403", format!("`{feature}` was not merged with anything"), span))
             }
         }
     }
@@ -555,7 +551,8 @@ impl Bodies<'_> {
         let height = depth.unwrap_or_else(|| (0..3).map(|i| high[i] - low[i]).sum());
         let direction = normal.map(|c| -c);
         let radius = hole.diameter / 2.;
-        let cylinders: Vec<_> = spots.iter().map(|(base, _)| Cylinder { base: *base, direction, radius, height }).collect();
+        let cylinders: Vec<_> =
+            spots.iter().map(|(base, _)| Cylinder { base: *base, direction, radius, height }).collect();
         let op = solid.shape.drill(&cylinders).map_err(kernel)?;
         for (i, (_, span)) in spots.iter().enumerate() {
             if !op.history.contains(&FaceOrigin::Tool(i)) {
@@ -690,7 +687,8 @@ impl Bodies<'_> {
         let owners = queries.iter().map(|q| self.with_edges(q)).collect::<Result<Vec<_>, _>>()?;
         let mut count = 0;
         for (index, Body { solid, .. }) in self.list.iter_mut().enumerate() {
-            let own: Vec<_> = queries.iter().zip(&owners).filter(|(_, o)| **o == index).map(|(q, _)| q.clone()).collect();
+            let own: Vec<_> =
+                queries.iter().zip(&owners).filter(|(_, o)| **o == index).map(|(q, _)| q.clone()).collect();
             if own.is_empty() {
                 continue;
             }
@@ -740,9 +738,8 @@ impl Solid {
             let name = &self.names[f];
             name.feature == feature.name && matches!(name.role, FaceRole::Bore(_))
         };
-        let is_mouth = |[a, b]: [usize; 2]| {
-            (self.names[a] == *face && is_bore(b)) || (self.names[b] == *face && is_bore(a))
-        };
+        let is_mouth =
+            |[a, b]: [usize; 2]| (self.names[a] == *face && is_bore(b)) || (self.names[b] == *face && is_bore(a));
         let mouths: Vec<_> = (0..edges.len()).filter(|e| is_mouth(edges[*e])).collect();
         let op = self.shape.chamfer(&mouths, size).map_err(|e| {
             let message = format!("a countersink {size} mm deep does not fit here ({e})");

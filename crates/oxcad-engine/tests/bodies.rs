@@ -117,5 +117,9 @@ fn edges_where_bodies_meet() {
         + "combine all { op: union, target: plate, tools: [p1, p2] }\n"
         + "chamfer foot { edges: intersection_edges(all), distance: 2 }\n";
     close(built(&two).report.volume, 14_000. + 2. * (80. + 32. / 3.));
-    fails(&(plate() + "chamfer c { edges: intersection_edges(plate), distance: 1 }"), "E0403", "intersection_edges(plate)");
+    fails(
+        &(plate() + "chamfer c { edges: intersection_edges(plate), distance: 1 }"),
+        "E0403",
+        "intersection_edges(plate)",
+    );
 }

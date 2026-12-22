@@ -88,6 +88,10 @@ fn a_name_never_moves_to_another_face() {
     let error = fails(&(base.clone() + &split + chamfer), "E0402", between);
     assert!(error.contains("`base.side(left)` was split into 2 faces"), "{error}");
     // The feature that made it is gone.
-    let error = fails(&(base + "chamfer c { edges: edge_between(old.end, base.end), distance: 1 }"), "E0401", "edge_between(old.end, base.end)");
+    let error = fails(
+        &(base + "chamfer c { edges: edge_between(old.end, base.end), distance: 1 }"),
+        "E0401",
+        "edge_between(old.end, base.end)",
+    );
     assert!(error.contains("no face comes from `old`"), "{error}");
 }
