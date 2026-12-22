@@ -250,6 +250,14 @@ fn degenerate_drawings() {
     d.add(Length { line: sides[1], value: 25. });
     check(&solve(&d.0).unwrap().sketch, 1e-9);
 
+    // Rounded numbers: near enough at 8 decimals, not at 3.
+    for (y, ok) in [(7.07106781, true), (7.071, false)] {
+        let mut d = Draw::new();
+        let (a, b, o) = (d.at(10., 0.), d.at(y, y), d.at(0., 0.));
+        d.arc(a, b, o, true);
+        assert_eq!(solve(&d.0).is_ok(), ok);
+    }
+
     // An arc that cannot be round.
     let mut d = Draw::new();
     let (a, b, c) = (d.at(0., 0.), d.at(10., 0.), d.at(4., 0.));
@@ -329,6 +337,30 @@ fn random_sketch(random: &mut Random) -> Draw {
             Length { line, .. } => Length { line, value: measured },
             LineDistance { point, line, .. } if measured > 1. => LineDistance { point, line, value: measured },
             Radius { round, .. } => Radius { round, value: measured },
+            Angle { a, b, .. } => {
+                let ends = |c: usize| match d.0.curves[c].kind {
+                    SketchCurveKind::Line { start, end } => [start, end],
+                    _ => unreachable!(),
+                };
+                // Both directions leave the common point.
+                let ([p, q], [r, s]) = (ends(a), ends(b));
+                let ([p, q], [r, s]) = if q == r {
+                    ([q, p], [r, s])
+                } else if p == s {
+                    ([p, q], [s, r])
+                } else {
+                    ([p, q], [r, s])
+                };
+                let at = |i: usize| d.0.points[i].at;
+                let angle = |a: Point2, b: Point2| (b[1] - a[1]).atan2(b[0] - a[0]);
+                let turn = (angle(at(r), at(s)) - angle(at(p), at(q))).to_degrees();
+                let value = 180. - (turn.rem_euclid(360.) - 180.).abs();
+                // Almost aligned lines may turn the other way in the rough drawing.
+                if !(10. ..=170.).contains(&value) {
+                    continue;
+                }
+                Angle { a, b, value }
+            }
             _ => continue,
         };
         d.add(kind);

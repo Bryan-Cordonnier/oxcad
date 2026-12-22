@@ -126,8 +126,14 @@ impl Reader<'_> {
 }
 
 impl Equations {
-    pub fn new(sketch: Sketch<f64>) -> Self {
-        let arcs = (0..sketch.curves.len()).filter(|c| matches!(sketch.curves[*c].kind, SketchCurveKind::Arc { .. }));
+    /// `round`: how far from round an arc between fixed points may be.
+    pub fn new(sketch: Sketch<f64>, round: f64) -> Self {
+        let arcs = (0..sketch.curves.len()).filter(|c| {
+            let SketchCurveKind::Arc { start, end, center, .. } = sketch.curves[*c].kind else { return false };
+            let [a, b, o] = [start, end, center].map(|p| &sketch.points[p]);
+            let radius = |p: &SketchPoint<f64>| (p.at[0] - o.at[0]).hypot(p.at[1] - o.at[1]);
+            !(a.fixed && b.fixed && o.fixed && (radius(a) - radius(b)).abs() <= round)
+        });
         let rules: Vec<Rule> = arcs.map(Rule::Arc).chain((0..sketch.constraints.len()).map(Rule::Constraint)).collect();
         let mut equations = Self { contacts: Vec::new(), sketch, rules };
         // Points held together by `coincident` count as one.

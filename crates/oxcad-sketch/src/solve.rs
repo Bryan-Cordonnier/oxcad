@@ -10,6 +10,9 @@ const MAX_STEPS: usize = 200;
 const SOLVED: f64 = 1e-11;
 /// A curve shorter than this has collapsed: that is no solution.
 const COLLAPSED: f64 = 1e-9;
+/// An arc written with rounded numbers passes when its ends are this near to the same radius (mm): half of the gap
+/// that the kernel accepts.
+const ROUND: f64 = 5e-8;
 /// Below this part of its length, an equation says nothing that the previous ones do not.
 const DEPENDENT: f64 = 1e-7;
 /// Random moves (relative) before a new attempt: an exactly symmetrical drawing can block the solver.
@@ -137,7 +140,7 @@ impl Solver {
             }
         }
         scaled.constraints.iter_mut().filter_map(|c| length(&mut c.kind)).for_each(|v| *v /= size);
-        let equations = Equations::new(scaled);
+        let equations = Equations::new(scaled, ROUND / size);
         let free = equations.free();
         Ok(Self { ease: vec![1.; free.len()], free, spans: equations.spans(), equations, size })
     }
@@ -158,6 +161,7 @@ impl Solver {
     /// Positions that satisfy these rules, near `start`.
     fn settle(&self, rules: &[usize], start: &[f64]) -> Option<Vec<f64>> {
         let mut random = 1_u64;
+        let sides = self.equations.sides(start);
         SHAKES.iter().find_map(|shake| {
             let mut x = start.to_vec();
             let coordinates = 2 * self.equations.sketch.points.len();
@@ -165,7 +169,6 @@ impl Solver {
                 random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                 *v += shake * ((random >> 32) as f64 / 2_f64.powi(31) - 1.);
             }
-            let sides = self.equations.sides(&x);
             let (x, solved) = self.relax(rules, &sides, x);
             (solved && self.collapsed(&x) <= self.collapsed(start)).then_some(x)
         })
