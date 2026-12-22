@@ -64,6 +64,9 @@ fn build(part: &str, outputs: &[(Format, &str)]) -> Result<String, String> {
     let document = oxcad_lang::load_with(&text, &oxcad_lang::files_beside(Path::new(part)))
         .map_err(|errors| errors.iter().map(|e| e.render(part, &text)).collect::<Vec<_>>().join("\n"))?;
     let build = oxcad_engine::build(&document).map_err(|e| e.render(part, &text))?;
+    if build.shape.is_none() {
+        return Err(format!("nothing to write: `{}` has no volume yet, an `extrude` makes one", document.name));
+    }
     let mut report = build.report.to_string();
     for (format, file) in outputs {
         let mut bytes = Vec::new();

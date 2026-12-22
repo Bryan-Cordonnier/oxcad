@@ -2,8 +2,8 @@
 
 use crate::camera::Camera;
 use crate::words::Names;
-use oxcad_engine::{Build, Report};
-use oxcad_model::{EdgeQueryKind, FaceName, FaceRole, Mesh, Part};
+use oxcad_engine::{Build, BuiltSketch, Report};
+use oxcad_model::{EdgeQueryKind, FaceName, FaceRole, Frame, Mesh, Part};
 
 pub struct Scene {
     /// Names in words of this very rebuild: the text may have changed since.
@@ -13,6 +13,9 @@ pub struct Scene {
     pub edges: Vec<[usize; 2]>,
     /// `None` when the text could not designate this edge without a doubt.
     pub edge_queries: Vec<Option<EdgeQueryKind>>,
+    /// See [`Build::hole_frames`].
+    pub hole_frames: Vec<Option<Frame>>,
+    pub sketches: Vec<BuiltSketch>,
     pub report: Report,
 }
 
@@ -40,6 +43,8 @@ impl Scene {
             mesh: build.mesh,
             face_names: build.face_names,
             edges: build.edges,
+            hole_frames: build.hole_frames,
+            sketches: build.sketches,
             report: build.report,
         }
     }

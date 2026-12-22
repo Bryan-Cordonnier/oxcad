@@ -1,3 +1,6 @@
+//! Changes to the text of a part, each from a text to a new text: only what is asked changes, every other byte stays.
+//! The rules are in docs/CONTRACTS.md, "Writing in the text".
+
 use crate::lower::header;
 use crate::parser::parse;
 use crate::syntax::{SyntaxKind::*, SyntaxNode, span, tokens};
@@ -49,4 +52,62 @@ fn dimension(constraint: &SyntaxNode) -> Option<SyntaxNode> {
         _ => return None,
     };
     children.nth(designated)
+}
+
+/// The text of a part without anything in it.
+pub fn new_part(_name: &str) -> Result<String, Diagnostic> {
+    todo!()
+}
+
+/// `extrude`, then `extrude1`, `extrude2`...: the first one that is free in the part, or in one of its sketches.
+pub fn fresh_name(_text: &str, _sketch: Option<&str>, _stem: &str) -> String {
+    todo!()
+}
+
+/// Adds a block `keyword name { field: value ... }` at the end of the part, or just after another feature.
+pub fn add_feature(
+    _text: &str,
+    _keyword: &str,
+    _name: &str,
+    _fields: &[(&str, &str)],
+    _after: Option<&str>,
+) -> Result<String, Diagnostic> {
+    todo!()
+}
+
+/// Adds lines to a sketch: `point p1 near (1, 2)`, `line l1 from p1 to p2`. `constraints` are names and values,
+/// such as `("c1", "length(l1, 40)")`; they go in its `constrain` block, made when there is none.
+pub fn add_to_sketch(
+    _text: &str,
+    _sketch: &str,
+    _entries: &[String],
+    _constraints: &[(String, String)],
+) -> Result<String, Diagnostic> {
+    todo!()
+}
+
+/// Writes a field, adds it when it is missing, or removes it with `None`.
+pub fn set_field(_text: &str, _block: &str, _name: &str, _value: Option<&str>) -> Result<String, Diagnostic> {
+    todo!()
+}
+
+/// Adds a value at the end of a list such as `at` or `open_faces`.
+pub fn add_item(_text: &str, _block: &str, _name: &str, _value: &str) -> Result<String, Diagnostic> {
+    todo!()
+}
+
+/// Removes a value of a list, from 0. The last one cannot be removed.
+pub fn remove_item(_text: &str, _block: &str, _name: &str, _index: usize) -> Result<String, Diagnostic> {
+    todo!()
+}
+
+/// Removes features, `["fillet1"]`, or things in a sketch, `["sketch1.l3", "sketch1.c2"]`. In a sketch, what cannot
+/// stay without them goes too.
+pub fn remove(_text: &str, _names: &[&str]) -> Result<String, Diagnostic> {
+    todo!()
+}
+
+/// The features that use this one directly, in the order of the text: removing it breaks them.
+pub fn users(_text: &str, _feature: &str) -> Vec<String> {
+    todo!()
 }

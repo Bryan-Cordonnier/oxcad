@@ -56,6 +56,10 @@ pub struct Session {
     pub save_error: Option<SaveError>,
     pub selection: Option<Selection>,
     pub editing: Option<Editing>,
+    /// A text shown but not in the part yet, while a new function is set up.
+    tried: Option<(String, Result<Part, Diagnostic>)>,
+    /// The view stops after this function: what comes later is not rebuilt.
+    until: Option<String>,
     revision: u64,
     done: u64,
     /// `None` only while closing.
@@ -85,6 +89,8 @@ impl Session {
             save_error: None,
             selection: None,
             editing: None,
+            tried: None,
+            until: None,
             revision: 0,
             done: 0,
             requests: Some(requests),
@@ -100,8 +106,54 @@ impl Session {
         self.save_error = None;
         self.selection = None;
         self.editing = None;
+        self.tried = None;
+        self.until = None;
         self.rebuild();
         Ok(())
+    }
+
+    /// Changes the whole text as one step that can be undone, saves and rebuilds. A text that does not load is
+    /// refused. Build it with the functions of `oxcad_lang` that change a text.
+    pub fn apply(&mut self, text: String) -> Result<(), Diagnostic> {
+        let Some(document) = &mut self.document else { return Ok(()) };
+        document.read(&text)?;
+        self.tried = None;
+        if document.replace(text) {
+            self.changed();
+        } else {
+            self.rebuild();
+        }
+        Ok(())
+    }
+
+    /// Shows what a text would give, without touching the part; `None` goes back to the part.
+    pub fn try_text(&mut self, text: Option<String>) {
+        let Some(document) = &self.document else { return };
+        if self.tried.as_ref().map(|t| &t.0) == text.as_ref() {
+            return;
+        }
+        self.tried = text.map(|text| {
+            let part = document.read(&text);
+            (text, part)
+        });
+        self.rebuild();
+    }
+
+    /// Rebuilds the part only up to this function, or all of it with `None`.
+    pub fn show_until(&mut self, feature: Option<String>) {
+        if self.until != feature {
+            self.until = feature;
+            self.rebuild();
+        }
+    }
+
+    /// The text and the part that the view is about: the one being tried, else the document.
+    pub fn shown(&self) -> Option<(&str, Result<&Part, &Diagnostic>)> {
+        match (&self.tried, &self.document) {
+            (Some((text, part)), _) => Some((text, part.as_ref())),
+            (None, Some(document)) => Some((document.text(), document.part())),
+            (None, None) => None,
+        }
     }
 
     pub fn part(&self) -> Option<&Part> {
@@ -120,6 +172,14 @@ impl Session {
     /// The scene shows the current text.
     pub fn is_up_to_date(&self) -> bool {
         self.scene.is_some() && !self.is_rebuilding() && self.build_error.is_none()
+    }
+
+    /// The scene is the whole part, and there is something in it.
+    pub fn can_export(&self) -> bool {
+        self.is_up_to_date()
+            && self.tried.is_none()
+            && self.until.is_none()
+            && self.scene.as_ref().is_some_and(|s| !s.mesh.triangles.is_empty())
     }
 
     pub fn is_saved(&self) -> bool {
@@ -152,11 +212,14 @@ impl Session {
     fn rebuild(&mut self) {
         self.revision += 1;
         self.build_error = None;
-        let Some(document) = &self.document else { return };
-        match document.part() {
+        let Some((text, part)) = self.shown() else { return };
+        match part {
             Ok(part) => {
-                let request =
-                    Request { revision: self.revision, text: document.text().to_string(), part: part.clone() };
+                let mut part = part.clone();
+                if let Some(last) = part.features.iter().position(|f| Some(&f.name) == self.until.as_ref()) {
+                    part.features.truncate(last + 1);
+                }
+                let request = Request { revision: self.revision, text: text.to_string(), part };
                 let requests = self.requests.as_ref().expect("only taken when closing");
                 requests.send(request).expect("the rebuild thread never ends before the window");
             }

@@ -1,6 +1,7 @@
 //! One thing at a time: the tools, or the settings of one function with ✔ and ✖ at the bottom.
 
 use crate::app::{App, ERROR};
+use crate::panels::{creating_bar, sketch_bar};
 use crate::session::{Slot, Target};
 use crate::words::{Lang, Names, dimension, is_from_elsewhere, sketch_state, typed_number};
 use egui::{self, Align, Button, ComboBox, Grid, Id, Layout, Panel, ScrollArea, TextEdit};
@@ -8,6 +9,12 @@ use oxcad_model::*;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(4.);
+    if app.sketching.is_some() {
+        return sketch_bar::show(app, ui);
+    }
+    if app.creating.is_some() {
+        return creating_bar::show(app, ui);
+    }
     match app.session.editing.as_ref().map(|e| e.target.clone()) {
         Some(target) => settings(app, ui, &target),
         None => tools(app, ui),
@@ -24,7 +31,7 @@ fn tools(app: &mut App, ui: &mut egui::Ui) {
         {
             app.ask_open(ui.ctx());
         }
-        let can_export = app.session.is_up_to_date() && !app.file_window;
+        let can_export = app.session.can_export() && !app.file_window;
         if ui.add_enabled(can_export, Button::new(lang.t("Exporter en STL…", "Export as STL…"))).clicked() {
             app.ask_export(ui.ctx());
         }

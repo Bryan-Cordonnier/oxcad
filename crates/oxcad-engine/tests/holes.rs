@@ -108,3 +108,16 @@ fn centers_and_countersinks() {
     // Too close to the edge of the plate for the head, not for the hole.
     fails(&(plate() + &flat_head("[(2, 15)]")), "E0505", "hole h");
 }
+
+/// The place of a click, in the numbers of `at`.
+#[test]
+fn hole_frames_are_the_axes_of_the_positions() {
+    let text = block("b", [0., 0., 40., 20.], 10., "");
+    let whole = built(&text);
+    for (face, frame) in whole.face_names.iter().zip(&whole.hole_frames) {
+        let hole = format!("hole h {{ face: {face}, at: [(3, 1)], size: M3, fit: clearance, depth: 2 }}\n");
+        let drilled = built(&(text.clone() + &hole));
+        let expected = frame.unwrap().point(3., 1., -2.);
+        assert_middle(&drilled, "h.floor[0]", expected);
+    }
+}

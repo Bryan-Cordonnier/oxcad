@@ -1,10 +1,11 @@
 //! The open file: its text, what the text means, undo and redo, and saving. The text is the only truth: every change
 //! goes through [`Document::set`], which replaces one value.
 
-use oxcad_lang::{SyntaxKind, files_beside, load_with, parse, set_value};
+pub use oxcad_lang::{SaveError, write_atomic};
+use oxcad_lang::{SyntaxKind, files_beside, load_with, parse, save_over, set_value};
 use oxcad_model::{Diagnostic, Part, Span};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 pub struct Document {
@@ -15,13 +16,6 @@ pub struct Document {
     part: Result<Part, Diagnostic>,
     undo: Vec<String>,
     redo: Vec<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SaveError {
-    /// Somebody else, an AI agent for instance, wrote or removed the file since we read it.
-    ChangedElsewhere,
-    Disk,
 }
 
 impl Document {
@@ -107,6 +101,11 @@ impl Document {
         true
     }
 
+    /// What another text would mean in the place of this one.
+    pub fn read(&self, text: &str) -> Result<Part, Diagnostic> {
+        read(&self.path, text)
+    }
+
     /// Returns the text we leave.
     fn go_to(&mut self, text: String) -> String {
         self.part = read(&self.path, &text);
@@ -118,10 +117,7 @@ impl Document {
         if self.is_saved() && !force {
             return Ok(());
         }
-        if !force && fs::read(&self.path).ok().as_deref() != Some(self.saved.as_bytes()) {
-            return Err(SaveError::ChangedElsewhere);
-        }
-        write_atomic(&self.path, self.text.as_bytes()).map_err(|_| SaveError::Disk)?;
+        save_over(&self.path, (!force).then_some(self.saved.as_str()), &self.text)?;
         self.saved = self.text.clone();
         Ok(())
     }
@@ -130,30 +126,4 @@ impl Document {
 fn read(path: &Path, text: &str) -> Result<Part, Diagnostic> {
     let part = load_with(text, &files_beside(path));
     part.map_err(|errors| errors.into_iter().next().expect("a failed load gives a reason"))
-}
-
-/// Writes next to the file then takes its place: a power cut leaves the old file or the new one, never half of it.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut name = std::ffi::OsString::from(".");
-    name.push(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
-    name.push(format!(".{}.tmp", std::process::id()));
-    let temporary = folder.join(name);
-    let write = || {
-        let mut file = OpenOptions::new().write(true).create(true).truncate(true).open(&temporary)?;
-        file.write_all(bytes)?;
-        if let Ok(old) = fs::metadata(path) {
-            file.set_permissions(old.permissions())?;
-        }
-        file.sync_all()?;
-        fs::rename(&temporary, path)?;
-        // The rename itself must reach the disk; some file systems refuse to sync a folder, the file is there anyway.
-        let _ = File::open(folder).and_then(|f| f.sync_all());
-        Ok(())
-    };
-    let result = write();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
 }

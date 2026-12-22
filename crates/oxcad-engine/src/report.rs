@@ -1,4 +1,4 @@
-use oxcad_model::{Point3, density};
+use oxcad_model::{Diagnostic, Point3, density};
 use std::fmt;
 
 /// What a rebuild did. `Display` is the text that people and AI read.
@@ -8,7 +8,7 @@ pub struct Report {
     pub material: Option<String>,
     /// Exact volume in mm3, from the kernel and not from the mesh.
     pub volume: f64,
-    /// Smallest and largest corner.
+    /// Smallest and largest corner; zeros without a volume.
     pub bounds: [Point3; 2],
     pub features: Vec<FeatureReport>,
     pub bodies: Vec<String>,
@@ -29,22 +29,30 @@ pub struct FeatureReport {
 }
 
 /// How well the constraints of a sketch place it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SketchReport {
-    /// Degrees of freedom left; 0 is fully defined.
+    /// Degrees of freedom left; 0 is fully defined, and means nothing when there is a `conflict`.
     pub freedom: usize,
     /// Names of the constraints that repeat what others say: harmless, but in excess.
     pub redundant: Vec<String>,
+    /// Names of the constraints that cannot hold together: without any one of them, the others can.
+    pub conflict: Vec<String>,
+    /// Why no feature can use it yet: contour still open, nothing drawn...
+    pub unfinished: Option<Diagnostic>,
 }
 
 impl fmt::Display for SketchReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.freedom {
+            _ if !self.conflict.is_empty() => write!(f, "in conflict: {}", self.conflict.join(", "))?,
             0 => write!(f, "fully defined")?,
             n => write!(f, "{n} degree(s) of freedom left")?,
         }
         if !self.redundant.is_empty() {
             write!(f, ", {} constraint(s) in excess: {}", self.redundant.len(), self.redundant.join(", "))?;
+        }
+        if let Some(why) = &self.unfinished {
+            write!(f, ", not usable yet: {}", why.message)?;
         }
         Ok(())
     }
@@ -74,6 +82,9 @@ impl fmt::Display for Report {
                 write!(f, ", {:+.2} cm3", feature.volume_change / 1000.)?;
             }
             writeln!(f)?;
+        }
+        if self.bodies.is_empty() {
+            return write!(f, "warning: no volume yet: an `extrude` makes one");
         }
         if self.bodies.len() > 1 || self.pieces > 1 {
             write!(f, "warning: not a single piece yet: {} bodies ({})", self.bodies.len(), self.bodies.join(", "))?;

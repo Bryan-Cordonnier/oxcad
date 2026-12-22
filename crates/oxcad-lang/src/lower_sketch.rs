@@ -51,13 +51,6 @@ impl Lower {
             constraints: Vec::new(),
         };
         let entries: Vec<_> = block.children().filter(|e| e.kind() != Field).collect();
-        if entries.is_empty() {
-            self.error(
-                "E0104",
-                "`sketch` needs a `path`, a `circle`, a `rect`, or points and curves",
-                fields.owner_span.clone(),
-            );
-        }
         let mut repeats = HashSet::new();
         for entry in &entries {
             if let ["repeat", name] = words(entry).iter().map(String::as_str).collect::<Vec<_>>()[..]

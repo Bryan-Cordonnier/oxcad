@@ -119,3 +119,25 @@ fn the_report_says_how_well_a_sketch_is_defined() {
     assert!(b.report.to_string().contains("closed, 6 segments, fully defined"), "{}", b.report);
     assert!(b.report.features[1].sketch.is_none());
 }
+
+/// A part being drawn: only the feature that uses an unfinished sketch fails.
+#[test]
+fn an_unfinished_sketch_is_shown() {
+    let part = |more: &str| {
+        format!(
+            "part \"x\" {{ sketch s {{ plane: offset(XY, 3)\n point a at (0, 0)\n point b near (10, 1)\n \
+             line l from a to b\n constrain {{ flat: horizontal(l) {more} }} }} sketch empty {{ plane: XZ }} }}"
+        )
+    };
+    let b = rebuild(&part("")).unwrap();
+    let [s, empty] = &b.sketches[..] else { panic!() };
+    assert_eq!((s.name.as_str(), s.frame.origin, empty.sketch.points.len()), ("s", [0., 0., 3.], 0));
+    assert!(s.sketch.points[1].at[1].abs() < 1e-9, "solved");
+    let report = b.report.features[0].sketch.as_ref().unwrap();
+    assert_eq!((report.freedom, report.unfinished.as_ref().unwrap().code), (1, "E0301"));
+
+    let b = rebuild(&part("\n w: length(l, 5)\n x: length(l, 6)")).unwrap();
+    let report = b.report.features[0].sketch.as_ref().unwrap();
+    assert!(report.conflict.contains(&"x".to_string()), "{report:?}");
+    assert_eq!(b.sketches[0].sketch.points[1].at, [10., 1.], "as written");
+}

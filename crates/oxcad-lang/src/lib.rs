@@ -8,11 +8,15 @@ mod files;
 mod lower;
 mod lower_sketch;
 mod parser;
+mod save;
 mod syntax;
 
-pub use edit::set_value;
+pub use edit::{
+    add_feature, add_item, add_to_sketch, fresh_name, new_part, remove, remove_item, set_field, set_value, users,
+};
 pub use files::files_beside;
 pub use parser::{Parse, parse};
+pub use save::{SaveError, save_over, write_atomic};
 pub use syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 use oxcad_model::{Diagnostic, Part};

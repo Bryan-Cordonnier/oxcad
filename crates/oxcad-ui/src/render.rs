@@ -174,12 +174,17 @@ impl CallbackTrait for Paint {
         if let Some(part) = &gpu.part {
             pass.set_pipeline(&gpu.faces);
             pass.set_bind_group(0, &gpu.uniforms_groups[0], &[]);
-            pass.set_vertex_buffer(0, part.faces.slice(..));
-            pass.draw(0..part.face_vertices, 0..1);
+            // An empty buffer cannot be bound: a new part has no face yet.
+            if part.face_vertices > 0 {
+                pass.set_vertex_buffer(0, part.faces.slice(..));
+                pass.draw(0..part.face_vertices, 0..1);
+            }
             pass.set_pipeline(&gpu.lines);
             pass.set_bind_group(0, &gpu.uniforms_groups[1], &[]);
-            pass.set_vertex_buffer(0, part.lines.slice(..));
-            pass.draw(0..6, 0..part.line_count);
+            if part.line_count > 0 {
+                pass.set_vertex_buffer(0, part.lines.slice(..));
+                pass.draw(0..6, 0..part.line_count);
+            }
         }
         Vec::new()
     }

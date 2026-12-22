@@ -1,6 +1,6 @@
 use crate::names::{Merges, after, edge_query, find_edges, find_face};
 use crate::report::{FeatureReport, Report};
-use crate::sketch;
+use crate::sketch::{self, BuiltSketch, Surfaces};
 use oxcad_model::*;
 use oxcad_occt::{Contact, OpResult, Shape, extrude, revolve};
 use oxcad_sketch::centroid;
@@ -15,8 +15,8 @@ const LARGEST: f64 = 1e5;
 
 /// A rebuilt part.
 pub struct Build {
-    /// All the bodies together.
-    pub shape: Shape,
+    /// All the bodies together; `None` while the part has no volume. The mesh and the lists of faces are then empty.
+    pub shape: Option<Shape>,
     /// A finished part has a single body; see also [`Report::pieces`].
     pub bodies: Vec<BuiltBody>,
     pub mesh: Mesh,
@@ -25,6 +25,11 @@ pub struct Build {
     /// The faces on both sides of each edge, as indices in `face_names`; `mesh.edge_lines` has the same order.
     /// Twice the same face is a seam: not an edge of the part, not to be drawn.
     pub edges: Vec<[usize; 2]>,
+    /// For each flat face, in the order of `face_names`: where the positions of a `hole` are measured from, and their
+    /// axes. The normal goes out of the matter, so this frame may be left-handed.
+    pub hole_frames: Vec<Option<Frame>>,
+    /// In the order of the text.
+    pub sketches: Vec<BuiltSketch>,
     pub report: Report,
 }
 
@@ -69,7 +74,8 @@ struct Bodies<'a> {
 /// Rebuilds the part from the first feature to the last. Stops at the first error.
 pub fn build(part: &Part) -> Result<Build, Diagnostic> {
     let values = Values::new(&part.params)?;
-    let mut sketches: HashMap<&str, Vec<Profile>> = HashMap::new();
+    let mut sketches: HashMap<&str, Surfaces> = HashMap::new();
+    let mut drawn = Vec::new();
     let mut bodies = Bodies::default();
     let mut features = Vec::new();
     let end_of_part = part.features.last().map_or(0..0, |f| f.span.clone());
@@ -81,14 +87,17 @@ pub fn build(part: &Part) -> Result<Build, Diagnostic> {
         let mut defined = None;
         let detail = match &feature.kind {
             FeatureKind::Sketch(sketch) => {
-                let (profiles, report) =
-                    sketch::profiles(sketch, bodies.frame(&sketch.plane, &values)?, &feature.span, &values)?;
-                let segments: usize = profiles.iter().flat_map(Profile::contours).map(<[_]>::len).sum();
-                let detail = match profiles.iter().flat_map(Profile::contours).count() {
+                let frame = bodies.frame(&sketch.plane, &values)?;
+                let (surfaces, report, solved) = sketch::surfaces(sketch, frame, &feature.span, &values)?;
+                let contours: Vec<_> = surfaces.iter().flatten().flat_map(Profile::contours).collect();
+                let segments: usize = contours.iter().map(|c| c.len()).sum();
+                let detail = match contours.len() {
+                    0 => "unfinished".to_string(),
                     1 => format!("closed, {segments} segments"),
                     n => format!("{n} closed contours, {segments} segments"),
                 };
-                sketches.insert(name, profiles);
+                drawn.push(BuiltSketch { name: name.to_string(), frame, sketch: solved });
+                sketches.insert(name, surfaces);
                 defined = Some(report);
                 detail
             }
@@ -184,15 +193,22 @@ pub fn build(part: &Part) -> Result<Build, Diagnostic> {
             sketch: defined,
         });
     }
-    finish(part, bodies, features, end_of_part)
+    finish(part, bodies, features, drawn, end_of_part)
 }
 
 /// Meshes and measures the finished bodies.
-fn finish(part: &Part, bodies: Bodies, features: Vec<FeatureReport>, end_of_part: Span) -> Result<Build, Diagnostic> {
+fn finish(
+    part: &Part,
+    bodies: Bodies,
+    features: Vec<FeatureReport>,
+    sketches: Vec<BuiltSketch>,
+    end_of_part: Span,
+) -> Result<Build, Diagnostic> {
     let kernel = |e: KernelError| Diagnostic::new("E0501", format!("geometry kernel: {e}"), end_of_part.clone());
     let mut whole: Option<Shape> = None;
     let mut mesh = Mesh::default();
     let (mut built, mut face_names, mut edges) = (Vec::new(), Vec::new(), Vec::new());
+    let hole_frames = bodies.hole_frames().map_err(kernel)?;
     for Body { name, solid } in bodies.list {
         // Each body is meshed alone: two bodies side by side are closed one by one, not together.
         let own = solid.shape.tessellate(MESH_DEFLECTION, MESH_ANGLE).map_err(kernel)?;
@@ -213,32 +229,30 @@ fn finish(part: &Part, bodies: Bodies, features: Vec<FeatureReport>, end_of_part
             Some(others) => others.group(&solid.shape).map_err(kernel)?,
         });
     }
-    let Some(shape) = whole else {
-        return Err(Diagnostic::new("E0503", "the part has no volume: it needs an `extrude`", end_of_part));
-    };
     let report = Report {
         part: part.name.clone(),
         material: part.material.clone(),
-        volume: shape.volume().map_err(kernel)?,
-        bounds: shape.bounds().map_err(kernel)?,
+        volume: whole.as_ref().map_or(Ok(0.), Shape::volume).map_err(kernel)?,
+        bounds: whole.as_ref().map_or(Ok([[0.; 3]; 2]), Shape::bounds).map_err(kernel)?,
         features,
         bodies: built.iter().map(|b| b.name.clone()).collect(),
-        pieces: shape.solids().map_err(kernel)?,
+        pieces: whole.as_ref().map_or(Ok(0), Shape::solids).map_err(kernel)?,
         faces: face_names.len(),
         triangles: mesh.triangles.len(),
     };
-    Ok(Build { shape, bodies: built, mesh, face_names, edges, report })
+    Ok(Build { shape: whole, bodies: built, mesh, face_names, edges, hole_frames, sketches, report })
 }
 
 fn find_sketch<'a>(
-    sketches: &'a HashMap<&str, Vec<Profile>>,
+    sketches: &'a HashMap<&str, Surfaces>,
     name: &str,
     span: &Span,
 ) -> Result<&'a [Profile], Diagnostic> {
-    sketches
-        .get(name)
-        .map(Vec::as_slice)
-        .ok_or_else(|| Diagnostic::new("E0201", format!("there is no sketch `{name}` above"), span.clone()))
+    match sketches.get(name) {
+        Some(Ok(profiles)) => Ok(profiles),
+        Some(Err(why)) => Err(why.clone()),
+        None => Err(Diagnostic::new("E0201", format!("there is no sketch `{name}` above"), span.clone())),
+    }
 }
 
 /// Refuses a length, or a position, that is out of reach.
@@ -660,6 +674,19 @@ impl Bodies<'_> {
             u = u.map(|c| -c);
         }
         (origin, u, v)
+    }
+
+    /// See [`Build::hole_frames`].
+    fn hole_frames(&self) -> Result<Vec<Option<Frame>>, KernelError> {
+        let faces = self.list.iter().flat_map(|b| b.solid.names.iter().enumerate().map(|(i, n)| (&b.solid.shape, i, n)));
+        faces
+            .map(|(shape, face, name)| {
+                Ok(shape.plane(face)?.map(|[on_face, normal]| {
+                    let (origin, x, y) = self.hole_axes(name, on_face, normal);
+                    Frame { origin, x, y, normal }
+                }))
+            })
+            .collect()
     }
 
     /// Frame of a sketch.

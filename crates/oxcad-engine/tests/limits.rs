@@ -79,8 +79,10 @@ fn too_far_away() {
 #[test]
 fn parts_without_volume() {
     for text in ["", "params { a = 1 }", "sketch s { plane: XY \n circle c { center: (0, 0), diameter: 1 } }"] {
-        let error = try_build(&part(text)).err().unwrap();
-        assert!(error.contains("E0503"), "{error}");
+        let b = built(text);
+        assert!(b.shape.is_none() && b.bodies.is_empty() && b.mesh.triangles.is_empty());
+        assert_eq!((b.report.volume, b.report.pieces), (0., 0));
+        assert!(b.report.to_string().contains("no volume yet"), "{}", b.report);
     }
 }
 

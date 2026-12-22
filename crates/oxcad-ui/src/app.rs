@@ -1,10 +1,13 @@
 //! State of the window and where each panel goes. To change the layout, change [`App::layout`].
 
 use crate::camera::Camera;
+use crate::creating::Creating;
 use crate::panels::{action_bar, top_bar, tree, viewport};
 use crate::render;
+use crate::{creating, sketching};
 use crate::scene::Hit;
 use crate::session::{Session, Slot, Target, export_stl};
+use crate::sketching::Sketching;
 use crate::words::{Lang, typed_number};
 use egui::{self, Color32, Key, KeyboardShortcut, Modifiers, Panel, Theme, Visuals};
 use std::path::{Path, PathBuf};
@@ -28,6 +31,10 @@ enum FileAnswer {
 
 pub struct App {
     pub session: Session,
+    /// The sketch being drawn. At most one of this, `creating` and `session.editing` at a time.
+    pub sketching: Option<Sketching>,
+    /// The new function being set up.
+    pub creating: Option<Creating>,
     pub lang: Lang,
     pub dark: bool,
     pub(crate) camera: Camera,
@@ -59,6 +66,8 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         Self {
             session: Session::new(move || ctx.request_repaint()),
+            sketching: None,
+            creating: None,
             lang: Lang::Fr,
             dark: true,
             camera: Camera::default(),
@@ -89,6 +98,7 @@ impl App {
         }
         match self.session.open(path) {
             Ok(()) => {
+                (self.sketching, self.creating) = (None, None);
                 (self.notice, self.row, self.refused) = (None, None, None);
                 (self.camera, self.fit) = (Camera::default(), true);
             }
@@ -126,7 +136,23 @@ impl App {
 
     pub(crate) fn edit(&mut self, target: Target) {
         self.commit_typing();
+        // One thing at a time.
+        if self.sketching.is_some() || self.creating.is_some() {
+            return;
+        }
         self.session.edit(target);
+    }
+
+    /// Escape: one level up.
+    fn back(&mut self) {
+        if self.sketching.is_some() {
+            sketching::back(self);
+        } else if self.creating.is_some() {
+            creating::back(self);
+        } else {
+            self.session.back();
+        }
+        self.refused = None;
     }
 
     pub(crate) fn undo(&mut self) {
@@ -152,7 +178,7 @@ impl App {
     pub(crate) fn ask_export(&mut self, ctx: &egui::Context) {
         self.commit_typing();
         let (Some(scene), Some(document)) = (&self.session.scene, &self.session.document) else { return };
-        if !self.session.is_up_to_date() {
+        if !self.session.can_export() {
             return;
         }
         let scene = scene.clone();
@@ -201,8 +227,7 @@ impl App {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             // In a field, Escape forgets what was typed there.
             if self.typing.take().is_none() {
-                self.session.back();
-                self.refused = None;
+                self.back();
             }
         }
         // A field being typed in has its own undo.

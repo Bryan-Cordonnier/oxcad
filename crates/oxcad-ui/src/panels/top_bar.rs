@@ -13,7 +13,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             {
                 app.ask_open(ui.ctx());
             }
-            let can_export = app.session.is_up_to_date() && !app.file_window;
+            let can_export = app.session.can_export() && !app.file_window;
             if ui.add_enabled(can_export, Button::new(lang.t("Exporter en STL…", "Export as STL…"))).clicked() {
                 app.ask_export(ui.ctx());
             }

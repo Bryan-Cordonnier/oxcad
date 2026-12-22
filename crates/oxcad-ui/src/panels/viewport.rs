@@ -1,7 +1,9 @@
 //! The 3D view: turn, move, zoom, point at faces and edges. The state of the part is written over it.
 
 use crate::app::{App, ERROR, Notice};
+use crate::creating;
 use crate::document::SaveError;
+use crate::panels::sketch_view;
 use crate::render;
 use crate::scene::{Hit, Scene, Selection};
 use crate::session::Target;
@@ -23,11 +25,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if !response.dragged() {
             hover = response.hover_pos().and_then(|p| scene.pick(&app.camera, at(p)));
         }
-        if response.clicked() {
+        if app.sketching.is_some() {
+            // The whole view is a drawing board: neither picking nor choosing.
+            hover = None;
+        } else if app.creating.is_some() {
+            if response.clicked()
+                && let (Some(hit), Some(p)) = (hover, response.interact_pointer_pos())
+            {
+                creating::clicked(app, scene, hit, at(p));
+            }
+        } else if response.clicked() {
             app.session.selection = hover.and_then(|hit| scene.select(hit));
             app.refused = hover.filter(|_| app.session.selection.is_none());
         }
         if response.double_clicked()
+            && app.sketching.is_none()
+            && app.creating.is_none()
             && let Some(Hit::Face(face)) = hover
         {
             // The function may be gone from the text since this rebuild.
@@ -45,6 +58,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), response.id, egui::PopupAnchor::Pointer)
             .gap(14.)
             .show(|ui| ui.label(name));
+    }
+    if app.sketching.is_some() {
+        sketch_view::show(app, ui, rect, &response);
     }
     ui.scope_builder(UiBuilder::new().max_rect(rect.shrink(10.)).layout(Layout::top_down(Align::LEFT)), |ui| {
         selection(app, ui, scene.as_deref());
@@ -127,7 +143,10 @@ fn status(app: &mut App, ui: &mut egui::Ui, scene: Option<&Scene>) {
         card(ui, |ui| _ = ui.label(hint));
         return notice(app, ui);
     };
-    let error = app.session.build_error.as_ref().map(|e| words::error(lang, document.text(), document.part().ok(), e));
+    let error = app.session.build_error.as_ref().and_then(|e| {
+        let (text, part) = app.session.shown()?;
+        Some(words::error(lang, text, part.ok(), e))
+    });
     let saved = document.is_saved();
     card(ui, |ui| match (error, scene) {
         (Some(error), scene) => {
@@ -138,6 +157,10 @@ fn status(app: &mut App, ui: &mut egui::Ui, scene: Option<&Scene>) {
         }
         _ if app.session.is_rebuilding() => _ = ui.label(lang.t("Reconstruction…", "Rebuilding…")),
         (None, Some(scene)) => {
+            if scene.mesh.triangles.is_empty() {
+                ui.label(lang.t("Pas encore de volume.", "No volume yet."));
+                return;
+            }
             let volume = scene.report.volume / 1000.;
             let mut text =
                 format!("✔ {} · {} cm³", lang.t("Pièce reconstruite", "Part rebuilt"), lang.short_number(volume));

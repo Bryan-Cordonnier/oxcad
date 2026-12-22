@@ -1,17 +1,15 @@
-//! The real window, drawn without a screen by a software Vulkan. Pictures go to `$CARGO_TARGET_DIR/captures`.
+//! What already exists in a part, seen and changed in the real window.
 
-use egui::{Key, Modifiers, PointerButton, Pos2, Role, vec2};
-use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use egui_kittest::{Harness, Node};
+mod common;
+
+use common::Window;
+use egui::{Key, Modifiers, PointerButton, Pos2, vec2};
 use oxcad_model::{FeatureKind, Part};
-use oxcad_ui::app::App;
 use oxcad_ui::scene::Selection;
 use oxcad_ui::session::Target;
 use oxcad_ui::words::Lang;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 const BRACKET: &str = include_str!("../../../examples/equerre.part");
 /// A sketch with dimensions.
@@ -71,139 +69,6 @@ const SHAPES: &str = r#"part "Shapes" {
     fillet root { edges: intersection_edges(all_in), radius: 0.5 }
 }
 "#;
-const SIZE: [f32; 2] = [1280., 800.];
-
-/// The Vulkan loader crashes when a thread opens a window while another one draws. The program only has one window.
-static ONE_WINDOW: Mutex<()> = Mutex::new(());
-
-struct Window {
-    harness: Harness<'static, App>,
-    part: PathBuf,
-    /// Last: released once the window is closed.
-    _alone: MutexGuard<'static, ()>,
-}
-
-impl Window {
-    fn new(test: &str, text: &str) -> Self {
-        let part = std::env::temp_dir().join(format!("oxcad-window-{test}-{}.part", std::process::id()));
-        fs::write(&part, text).unwrap();
-        Self::open(part)
-    }
-
-    /// Closing deletes the file.
-    fn open(part: PathBuf) -> Self {
-        let alone = ONE_WINDOW.lock().unwrap_or_else(PoisonError::into_inner);
-        let harness = Harness::builder()
-            .with_size(SIZE)
-            .with_step_dt(0.02)
-            .with_max_steps(200)
-            .wgpu()
-            .build_eframe(|cc| App::new(cc));
-        let mut window = Self { harness, part, _alone: alone };
-        window.harness.state_mut().open(&window.part);
-        window.settle();
-        window
-    }
-
-    /// Runs until the rebuild is over and shown.
-    fn settle(&mut self) {
-        for _ in 0..2000 {
-            self.harness.step();
-            if !self.harness.state().session.is_rebuilding() {
-                self.harness.run();
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        panic!("the rebuild never ends");
-    }
-
-    fn capture(&mut self, name: &str) {
-        let folder = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap_or("target".into())).join("captures");
-        fs::create_dir_all(&folder).unwrap();
-        self.harness.render().unwrap().save(folder.join(format!("{name}.png"))).unwrap();
-    }
-
-    fn button<'a>(&'a self, label: &'a str) -> Node<'a> {
-        self.harness.get_by_role_and_label(Role::Button, label)
-    }
-
-    fn field<'a>(&'a self, label: &'a str) -> Node<'a> {
-        self.harness.get_by_role_and_label(Role::TextInput, label)
-    }
-
-    fn click(&mut self, label: &str) {
-        self.button(label).click();
-        self.settle();
-    }
-
-    fn double_click(&mut self, label: &str) {
-        // Long enough for the clicks before not to make it a triple one.
-        self.harness.run_steps(40);
-        self.button(label).click();
-        self.button(label).click();
-        self.settle();
-    }
-
-    /// Types over the whole field, without Enter.
-    fn type_in(&mut self, label: &str, text: &str) {
-        self.field(label).click();
-        self.harness.run();
-        self.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
-        self.harness.run();
-        self.field(label).type_text(text);
-        self.harness.run();
-    }
-
-    fn text(&self) -> String {
-        fs::read_to_string(&self.part).unwrap()
-    }
-
-    /// Everything a person or a screen reader can read.
-    fn words(&self) -> Vec<String> {
-        self.harness
-            .root()
-            .children_recursive()
-            .flat_map(|n| [n.accesskit_node().label(), n.accesskit_node().value()])
-            .flatten()
-            .collect()
-    }
-
-    fn drag(&mut self, from: Pos2, to: Pos2, button: PointerButton) {
-        use egui::Event;
-        let press = |pos, pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
-        self.harness.event(Event::PointerMoved(from));
-        self.harness.event(press(from, true));
-        self.harness.event(Event::PointerMoved(from + (to - from) / 2.));
-        self.harness.event(Event::PointerMoved(to));
-        self.harness.event(press(to, false));
-        self.harness.run();
-    }
-
-    /// Clicks here and there until this kind of thing is chosen.
-    fn click_until(&mut self, wanted: fn(&Selection) -> bool) -> Pos2 {
-        for y in (150..700).step_by(23) {
-            for x in (300..960).step_by(23) {
-                let pos = Pos2::new(x as f32, y as f32);
-                self.harness.hover_at(pos);
-                self.harness.drag_at(pos);
-                self.harness.drop_at(pos);
-                self.harness.run();
-                if self.harness.state().session.selection.as_ref().is_some_and(wanted) {
-                    return pos;
-                }
-            }
-        }
-        panic!("nothing found in the view");
-    }
-}
-
-impl Drop for Window {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.part);
-    }
-}
-
 #[test]
 fn a_whole_edit() {
     let mut w = Window::new("edit", BRACKET);
