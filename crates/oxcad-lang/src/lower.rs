@@ -86,7 +86,7 @@ fn member_call(node: &SyntaxNode) -> Option<(String, String, Vec<SyntaxNode>)> {
 pub(crate) struct Fields {
     owner: String,
     pub(crate) owner_span: Span,
-    fields: Vec<(String, Span, SyntaxNode)>,
+    pub(crate) fields: Vec<(String, Span, SyntaxNode)>,
 }
 
 impl Lower {
@@ -201,7 +201,7 @@ impl Lower {
     }
 
     /// Collects `name: value`. Only sketches may contain anything else.
-    fn fields(&mut self, block: &SyntaxNode, owner: &str, owner_span: Span) -> Fields {
+    pub(crate) fn fields(&mut self, block: &SyntaxNode, owner: &str, owner_span: Span) -> Fields {
         let mut fields: Vec<(String, Span, SyntaxNode)> = Vec::new();
         for entry in block.children() {
             let Some(name) = tokens(&entry).next() else { continue };
@@ -357,7 +357,7 @@ impl Lower {
         None
     }
 
-    fn expr(&mut self, node: &SyntaxNode) -> Option<Expr> {
+    pub(crate) fn expr(&mut self, node: &SyntaxNode) -> Option<Expr> {
         let children: Vec<_> = node.children().collect();
         let kind = match (node.kind(), children.as_slice()) {
             (Name, _) => ExprKind::Param(node.text().to_string()),
