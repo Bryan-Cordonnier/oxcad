@@ -27,10 +27,10 @@ struct Colors {
 impl Colors {
     fn new(ui: &egui::Ui) -> Self {
         let visuals = ui.visuals();
-        let loose = if visuals.dark_mode { Color32::from_rgb(0x62, 0xa8, 0xff) } else { Color32::from_rgb(0x1c, 0x62, 0xd0) };
+        let loose = if visuals.dark_mode { [0x62, 0xa8, 0xff] } else { [0x1c, 0x62, 0xd0] };
         Self {
             defined: visuals.text_color(),
-            loose,
+            loose: Color32::from_rgb(loose[0], loose[1], loose[2]),
             faint: visuals.weak_text_color(),
             back: visuals.panel_fill,
         }
@@ -184,7 +184,8 @@ fn drawing(
         // Being typed: the field takes its place.
         let hidden = s.field.as_ref() == Some(&slot) && app.typing.as_ref().is_some_and(|t| t.0 == slot);
         let taken: Vec<Rect> = spots.iter().map(|s| s.rect).collect();
-        let label = number(ui, painter, board, bounds.center(), gauge, if hidden { "" } else { text }, color, colors, &taken);
+        let text = if hidden { "" } else { text };
+        let label = number(ui, painter, board, bounds.center(), gauge, text, color, colors, &taken);
         if rect.contains_rect(label) {
             spots.push(Spot { rect: label, item, slot: Some(slot) });
         }
@@ -327,7 +328,10 @@ fn figure(board: &Board, middle: Pos2, gauge: Gauge, push: f32) -> (Vec<Vec<Pos2
 /// A line with an arrow at both ends.
 fn arrows(a: Pos2, b: Pos2) -> Vec<Vec<Pos2>> {
     let along = (b - a).normalized();
-    let head = |tip: Pos2, back: Vec2| vec![tip + back * 7. + back.rot90() * 3., tip, tip + back * 7. - back.rot90() * 3.];
+    let head = |tip: Pos2, back: Vec2| {
+        let side = back.rot90() * 3.;
+        vec![tip + back * 7. + side, tip, tip + back * 7. - side]
+    };
     vec![vec![a, b], head(a, along), head(b, -along)]
 }
 

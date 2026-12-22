@@ -1050,7 +1050,9 @@ pub fn note_words(app: &App) -> Option<String> {
             "Ce trait fait partie d'un ensemble : il ne s'enlève pas tout seul.",
             "This line is part of a whole: it cannot be removed alone.",
         ),
-        Note::Already => lang.t("Le dessin l'impose déjà : rien à ajouter.", "The drawing already says so: nothing to add."),
+        Note::Already => {
+            lang.t("Le dessin l'impose déjà : rien à ajouter.", "The drawing already says so: nothing to add.")
+        }
         Note::Flat => lang.t(
             "Ces trois points sont alignés : écartez le dernier pour faire un arc.",
             "These three points are on a line: move the last one away to make an arc.",

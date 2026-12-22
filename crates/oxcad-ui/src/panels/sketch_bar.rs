@@ -123,13 +123,15 @@ fn hint(app: &App, tool: Tool) -> &'static str {
     match (tool, element) {
         (Tool::Line, None) => lang.t("Cliquez le départ du trait.", "Click where the line starts."),
         (Tool::Line, _) => lang.t(
-            "Cliquez la fin du trait. Les traits s'enchaînent ; revenez au premier point pour fermer, ou Échap pour arrêter.",
-            "Click where the line ends. Lines follow each other; come back to the first point to close, or Escape to stop.",
+            "Cliquez la fin du trait. Revenez au premier point pour fermer, ou Échap pour arrêter.",
+            "Click where the line ends. Come back to the first point to close, or Escape to stop.",
         ),
         (Tool::Rectangle, None) => lang.t("Cliquez un coin.", "Click a corner."),
         (Tool::Rectangle, _) => lang.t("Cliquez le coin opposé.", "Click the opposite corner."),
         (Tool::Circle, None) => lang.t("Cliquez le centre.", "Click the center."),
-        (Tool::Circle, _) => lang.t("Écartez la souris et cliquez pour la taille.", "Move away and click for the size."),
+        (Tool::Circle, _) => {
+            lang.t("Écartez la souris et cliquez pour la taille.", "Move away and click for the size.")
+        }
         (Tool::Arc, None) => lang.t("Cliquez le départ de l'arc.", "Click where the arc starts."),
         (Tool::Arc, Some(Element::Arc(..))) => {
             lang.t("Cliquez un point de l'arc pour le courber.", "Click a point of the arc to bend it.")
