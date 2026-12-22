@@ -2,8 +2,8 @@
 //! goes through [`Document::set`], which replaces one value.
 
 pub use oxcad_lang::{SaveError, write_atomic};
-use oxcad_lang::{SyntaxKind, files_beside, load_with, parse, save_over, set_value};
-use oxcad_model::{Diagnostic, Part, Span};
+use oxcad_lang::{files_beside, load_with, save_over, set_value};
+use oxcad_model::{Diagnostic, Part};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -61,19 +61,6 @@ impl Document {
         let text = set_value(&self.text, block, name, value)?;
         read(&self.path, &text)?;
         Ok(text)
-    }
-
-    /// Replaces one coordinate of a list of points, `span` being where it is written.
-    pub fn set_in_list(&mut self, block: &str, name: &str, span: &Span, value: &str) -> Result<bool, Diagnostic> {
-        let list = parse(&self.text)
-            .root
-            .descendants()
-            .filter(|n| n.kind() == SyntaxKind::List)
-            .map(|n| usize::from(n.text_range().start())..usize::from(n.text_range().end()))
-            .find(|r| r.start <= span.start && span.end <= r.end)
-            .ok_or_else(|| Diagnostic::new("E0104", "no list here", span.clone()))?;
-        let edited = format!("{}{value}{}", &self.text[list.start..span.start], &self.text[span.end..list.end]);
-        self.set(block, name, &edited)
     }
 
     /// Goes to another text as one step that can be undone.
