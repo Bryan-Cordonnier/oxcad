@@ -15,62 +15,72 @@ impl Lower {
                 None
             }
         });
-        let mut path = None;
+        let mut sketch = None;
         let mut unsupported = false;
         for entry in block.children().filter(|e| e.kind() != Field) {
             let word = tokens(&entry).next().map(|t| t.text().to_string()).unwrap_or_default();
             if word != "path" || entry.kind() != Block {
                 unsupported = true;
                 self.unknown("sketch entry", &word, node_span(&entry));
-            } else if path.is_some() {
+            } else if sketch.is_some() {
                 self.error("E0103", "several paths in a sketch are not supported yet", node_span(&entry));
             } else {
-                path = Some(self.path(&entry));
+                sketch = Some(self.path(&entry));
             }
         }
-        if path.is_none() && !unsupported {
+        if sketch.is_none() && !unsupported {
             self.error("E0104", "`sketch` needs a `path`", fields.owner_span.clone());
         }
-        let (start, lines) = path??;
-        Some(Sketch { plane: plane?, start, lines })
+        let (points, curves) = sketch??;
+        Some(Sketch { plane: plane?, points, curves, constraints: Vec::new() })
     }
 
-    fn path(&mut self, block: &SyntaxNode) -> Option<(ExprPoint, Vec<SketchLine>)> {
-        let mut start = None;
-        let mut lines: Vec<SketchLine> = Vec::new();
+    fn path(&mut self, block: &SyntaxNode) -> Option<(Vec<SketchPoint>, Vec<SketchCurve>)> {
+        let mut points: Vec<SketchPoint> = Vec::new();
+        let mut curves: Vec<SketchCurve> = Vec::new();
+        let mut closed = false;
         for entry in block.children() {
             let words: Vec<String> = tokens(&entry).map(|t| t.text().to_string()).collect();
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
             let values: Vec<_> = entry.children().collect();
             let statement = entry.kind() == Statement;
+            let span = node_span(&entry);
             match (words.as_slice(), values.as_slice()) {
-                (["start"], [point]) if statement && start.is_none() && lines.is_empty() => {
-                    start = self.point(point);
+                (["start"], [point]) if statement && points.is_empty() && curves.is_empty() => {
+                    let at = self.point(point)?;
+                    points.push(SketchPoint { name: String::new(), at, fixed: true, span });
                 }
-                (["line", name, "to"], [point]) if statement => {
-                    self.line(&mut lines, name, &entry);
-                    if let (Some(to), Some(line)) = (self.point(point), lines.last_mut()) {
-                        line.to = Some(to);
+                (["line", ..], _) if closed => {
+                    self.error("E0301", "`close` must be on the last line of the path", span);
+                }
+                (["line", name, end @ ("to" | "close")], values)
+                    if statement && !points.is_empty() && values.len() == (*end == "to") as usize =>
+                {
+                    if curves.iter().any(|c| c.name == *name) {
+                        self.error("E0106", format!("line `{name}` is defined twice"), span.clone());
                     }
+                    let start = points.len() - 1;
+                    if curves.is_empty() {
+                        points[0].name = format!("{name}.start");
+                    }
+                    closed = values.is_empty();
+                    if let [to] = values {
+                        let at = self.point(to)?;
+                        points.push(SketchPoint { name: format!("{name}.end"), at, fixed: true, span: span.clone() });
+                    }
+                    let kind = SketchCurveKind::Line { start, end: if closed { 0 } else { start + 1 } };
+                    curves.push(SketchCurve { name: name.to_string(), kind, construction: false, span });
                 }
-                (["line", name, "close"], []) if statement => self.line(&mut lines, name, &entry),
-                ([word, ..], _) if PLANNED.contains(word) => self.unknown("path entry", word, node_span(&entry)),
+                ([word, ..], _) if PLANNED.contains(word) => self.unknown("path entry", word, span),
                 _ => {
                     let message = "expected `start (x, y)` first, then `line name to (x, y)` or `line name close`";
-                    self.error("E0104", message, node_span(&entry));
+                    self.error("E0104", message, span);
                 }
             }
         }
-        if start.is_none() {
+        if points.is_empty() {
             self.error("E0104", "`path` needs `start (x, y)`", header_span(block));
         }
-        Some((start?, lines))
-    }
-
-    fn line(&mut self, lines: &mut Vec<SketchLine>, name: &str, entry: &SyntaxNode) {
-        if lines.iter().any(|l| l.name == name) {
-            self.error("E0106", format!("line `{name}` is defined twice"), node_span(entry));
-        }
-        lines.push(SketchLine { name: name.to_string(), to: None, span: node_span(entry) });
+        (!points.is_empty()).then_some((points, curves))
     }
 }

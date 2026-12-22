@@ -15,6 +15,7 @@ oxcad-model: the types all of them share        oxcad-cli: the `oxcad` command
 |---|---|
 | `Values` | The parameters, evaluated. `eval`, `positive` and `point` turn an `Expr` into numbers. |
 | `Part`, `Feature`, `FeatureKind`, `Expr` | What the text means. One `Feature` = one block = one line of the tree. Values stay expressions. |
+| `Sketch` | Points, curves and constraints, each with a name of its own in the sketch. They refer to each other by index. `Sketch<Expr>` comes from the text, `Sketch<f64>` is evaluated then solved. |
 | `FaceName` | The only way to designate a face: feature + role. Same type for a query and for a face. Never a number. |
 | `Profile`, `Segment`, `Frame` | Output of the sketch code, input of the kernel. Closed, each segment starts where the previous ends. See below. |
 | `FaceOrigin` | Every kernel operation returns one per output face, in face order. Without it an operation is not accepted. |
