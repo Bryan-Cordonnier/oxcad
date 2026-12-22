@@ -60,7 +60,8 @@ fn add_rect(sketch: &mut Sketch<f64>, rect: &SketchRect, values: &Values) -> Res
         if radius > most + JOINED {
             return error(format!(
                 "the radius of the corners is at most half of the smaller side, {most}: it is {radius}"
-            ));
+            ))
+            .map_err(|e: Diagnostic| e.with_limit(most));
         }
         // A side or a corner without length is not drawn.
         if radius > most - JOINED {
@@ -129,7 +130,8 @@ fn evaluate_kind(kind: &ConstraintKind, values: &Values) -> Result<ConstraintKin
             if degrees >= 180. {
                 let message = format!("an angle must be less than 180 degrees, it is {degrees}");
                 return Err(Diagnostic::new("E0203", message, value.span.clone())
-                    .with_hint("for lines in the same direction, use `parallel`"));
+                    .with_hint("for lines in the same direction, use `parallel`")
+                    .with_limit(180.));
             }
             Angle { a: *a, b: *b, value: degrees }
         }
