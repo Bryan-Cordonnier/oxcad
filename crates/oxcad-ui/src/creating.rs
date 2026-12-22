@@ -129,6 +129,8 @@ pub struct Creating {
     pub edges: Vec<EdgeQueryKind>,
     /// Clicks in the view fill the field of faces or edges.
     pub picking: bool,
+    /// An empty part has been framed once on what is being made: the view does not move any more.
+    pub(crate) framed: bool,
     pub refusal: Option<Refusal>,
 }
 
@@ -219,13 +221,32 @@ pub fn start(app: &mut App, tool: Tool) {
         countersunk: false,
         edges: Vec::new(),
         picking: true,
+        framed: false,
         refusal: None,
         base,
     };
     creating.take_selection(app.session.selection.take());
+    if tool != Tool::Sketch {
+        leave_the_flat_view(app, &creating.base);
+    }
     app.refused = None;
     app.notice = None;
     app.creating = Some(creating);
+}
+
+/// Straight at a sketch, as it is left after drawing, a change of thickness cannot be seen. A view that was turned by
+/// hand no longer is straight, and stays.
+fn leave_the_flat_view(app: &mut App, scene: &Scene) {
+    let camera = app.camera;
+    let straight_at = |frame: &Frame| {
+        let mut straight = camera;
+        straight.face(frame);
+        (straight.yaw - camera.yaw).abs() < 1e-4 && (straight.pitch - camera.pitch).abs() < 1e-4
+    };
+    if scene.sketches.iter().any(|s| straight_at(&s.frame)) {
+        let usual = Camera::default();
+        (app.camera.yaw, app.camera.pitch, app.fit) = (usual.yaw, usual.pitch, true);
+    }
 }
 
 /// Escape: forgets the last choice, then the function.

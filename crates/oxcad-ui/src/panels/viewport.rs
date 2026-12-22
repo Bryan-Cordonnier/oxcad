@@ -160,6 +160,8 @@ fn status(app: &mut App, ui: &mut egui::Ui, scene: Option<&Scene>) {
         Some(words::error(lang, text, part.ok(), e))
     });
     let saved = document.is_saved();
+    // What is shown is not in the part yet.
+    let preview = app.creating.is_some() && app.session.shown().is_some_and(|s| s.0 != document.text());
     card(ui, |ui| match (error, scene) {
         (Some(error), scene) => {
             if scene.is_some() {
@@ -174,12 +176,16 @@ fn status(app: &mut App, ui: &mut egui::Ui, scene: Option<&Scene>) {
                 return;
             }
             let volume = scene.report.volume / 1000.;
-            let mut text =
-                format!("✔ {} · {} cm³", lang.t("Pièce reconstruite", "Part rebuilt"), lang.short_number(volume));
+            let title = if preview {
+                lang.t("Aperçu", "Preview")
+            } else {
+                lang.t("✔ Pièce reconstruite", "✔ Part rebuilt")
+            };
+            let mut text = format!("{title} · {} cm³", lang.short_number(volume));
             if let Some(density) = scene.report.material.as_deref().and_then(density) {
                 text += &format!(" · {} g", lang.short_number(volume * density));
             }
-            if saved {
+            if saved && !preview {
                 text += lang.t(" · Enregistrée", " · Saved");
             }
             if scene.report.pieces > 1 {

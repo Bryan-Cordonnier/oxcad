@@ -8,6 +8,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use oxcad_lang::{add_feature, load};
 use oxcad_model::{FaceRole, FeatureKind, HolePositions};
 use oxcad_ui::app::App;
+use oxcad_ui::camera::Camera;
 use oxcad_ui::creating::Tool;
 use oxcad_ui::scene::{Hit, Scene};
 use oxcad_ui::session::{export_3mf, export_stl};
@@ -113,6 +114,7 @@ fn an_extrusion() {
     assert!(session.is_up_to_date() && !session.scene.as_ref().unwrap().mesh.triangles.is_empty());
     assert!(!session.can_export());
     assert_eq!(w.text(), DRAWN);
+    assert!(says(&w, "Aperçu · 24 cm³") && !says(&w, "Enregistrée"), "{:?}", w.words());
     w.capture("60-extrude");
     check_words(&mut w);
     w.click("✖ Annuler");
@@ -124,7 +126,10 @@ fn an_extrusion() {
     assert!(app(&w).creating.is_none());
     assert_eq!(w.text(), DRAWN);
 
+    w.harness.state_mut().camera.yaw += 0.3;
+    let turned = app(&w).camera.yaw;
     w.click("Extrusion");
+    assert_eq!(app(&w).camera.yaw, turned);
     // A click in a number and typing replaces it.
     let field = w.field("Longueur").rect().center();
     click_at(&mut w, field);
@@ -158,6 +163,7 @@ fn an_extrusion() {
     w.click("✔ Ajouter");
     let added = expected(DRAWN, "extrude", "extrude1", &[("profile", "outline"), ("distance", "4")]);
     assert_eq!(w.text(), added);
+    assert!(says(&w, "Enregistrée") && !says(&w, "Aperçu"), "{:?}", w.words());
     w.capture("63-extruded");
     w.click("Annuler");
     assert_eq!(w.text(), DRAWN);
@@ -446,12 +452,22 @@ fn a_part_from_nothing_to_the_export() {
     w.capture("83-dimension");
     w.click("✔ Terminer l'esquisse");
 
+    // The view was straight at the sketch: it turns to show the thickness, then does not move with the settings.
     w.click("Extrusion");
+    let usual = Camera::default();
+    let view = |w: &Window| (app(w).camera.yaw, app(w).camera.pitch, app(w).camera.scale, app(w).camera.target);
+    let before = view(&w);
+    assert_eq!((before.0, before.1), (usual.yaw, usual.pitch));
     w.capture("84-extrusion");
+    for length in ["", "20"] {
+        w.type_in("Longueur", length);
+        w.settle();
+        assert_eq!(view(&w), before, "{length:?}");
+    }
     w.click("✔ Ajouter");
     assert!(w.text().contains("extrude extrude1"), "{}", w.text());
 
-    // The view still looks at the sketch from above: its middle is on the top face.
+    // The middle of the view is on the top face.
     w.click("Trous");
     click_at(&mut w, MIDDLE);
     w.capture("85-hole");
