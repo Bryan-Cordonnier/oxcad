@@ -680,10 +680,8 @@ impl<'a> Draft<'a> {
             }
         }
         for (was, now) in drawing.rough.curves.iter().zip(&to.curves) {
-            if let (
-                SketchCurveKind::Circle { radius: was, fixed: false, .. },
-                SketchCurveKind::Circle { radius, .. },
-            ) = (was.kind, now.kind)
+            if let (SketchCurveKind::Circle { radius: was, fixed: false, .. }, SketchCurveKind::Circle { radius, .. }) =
+                (was.kind, now.kind)
                 && differs(was, radius)
             {
                 let block = format!("{}.{}", self.sketch, now.name);
@@ -779,9 +777,7 @@ fn corner(sketch: &Sketch<f64>, a: usize, b: usize) -> (Point2, Point2, Point2) 
         ([first[0], first[1]], [second[0], second[1]])
     };
     let joined = |p: usize, q: usize| {
-        let held = |k: &ConstraintKind<f64>| {
-            matches!(*k, ConstraintKind::Coincident { a, b } if (a, b) == (p, q) || (a, b) == (q, p))
-        };
+        let held = |k: &ConstraintKind<f64>| matches!(*k, ConstraintKind::Coincident { a, b } if (a, b) == (p, q) || (a, b) == (q, p));
         p == q || sketch.constraints.iter().any(|c| held(&c.kind))
     };
     let at = |p: usize| sketch.points[p].at;
@@ -846,11 +842,7 @@ pub fn gauge(sketch: &Sketch<f64>, kind: &ConstraintKind<f64>) -> Option<(Gauge,
 }
 
 /// A relation between these curves; `Ok(None)` while one is missing.
-fn relate(
-    drawing: &Drawing,
-    relation: Relation,
-    items: &[&Item],
-) -> Result<Option<ConstraintKind<f64>>, Note> {
+fn relate(drawing: &Drawing, relation: Relation, items: &[&Item]) -> Result<Option<ConstraintKind<f64>>, Note> {
     use ConstraintKind::*;
     let mut curves = Vec::new();
     for item in items {
@@ -1395,8 +1387,7 @@ pub fn numbers(app: &App) -> Vec<(Slot, String)> {
     for curve in sketch.curves.iter().filter(|c| !c.name.contains('[')) {
         if let SketchCurveKind::Circle { fixed: true, .. } = curve.kind {
             circles += 1;
-            let label =
-                format!("{} {circles} · {}", lang.t("Cercle", "Circle"), lang.t("Diamètre", "Diameter"));
+            let label = format!("{} {circles} · {}", lang.t("Cercle", "Circle"), lang.t("Diamètre", "Diameter"));
             numbers.push((shape(&curve.name, "diameter"), label));
         }
     }

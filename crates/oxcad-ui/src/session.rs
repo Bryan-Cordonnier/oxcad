@@ -421,7 +421,10 @@ impl Session {
         let value = value.to_string();
         if let Some(sketch) = sketch {
             match self.checked(slot, &value, sketch) {
-                Ok(text) => self.finish(Ok(self.document.as_mut().is_some_and(|d| d.replace(text)))),
+                Ok(text) => {
+                    let changed = self.document.as_mut().is_some_and(|d| d.replace(text));
+                    self.finish(Ok(changed));
+                }
                 Err(refusal) => self.refused = Some(refusal),
             }
             return;

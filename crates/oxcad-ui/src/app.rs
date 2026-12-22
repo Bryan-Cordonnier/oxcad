@@ -123,8 +123,7 @@ impl App {
     pub(crate) fn commit_typing(&mut self) {
         let Some((slot, text)) = self.typing.take() else { return };
         // The field shows rounded values: only what the user changed counts.
-        if Some(&text) != self.shown(&slot).as_ref()
-        {
+        if Some(&text) != self.shown(&slot).as_ref() {
             match typed_number(&text) {
                 Some(value) => {
                     self.notice = None;

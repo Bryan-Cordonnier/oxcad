@@ -5,10 +5,8 @@ use crate::session::Slot;
 use crate::sketching::{self, Along, Board, Drawing, Element, Gauge, Item, Place, Sketching, To, Tool};
 use crate::words::{Lang, typed_number};
 use egui::{
-    self, Color32, FontId, Id, Key, Label, Painter, PointerButton, Pos2, Rect, Shape, Stroke, TextEdit, UiBuilder, Vec2,
-    text::CCursorRange,
-    text_edit::TextEditState,
-    vec2,
+    self, Color32, FontId, Id, Key, Label, Painter, PointerButton, Pos2, Rect, Shape, Stroke, TextEdit, UiBuilder,
+    Vec2, text::CCursorRange, text_edit::TextEditState, vec2,
 };
 use oxcad_model::*;
 use std::collections::HashMap;
@@ -351,12 +349,7 @@ fn curves_of(kind: &ConstraintKind<f64>) -> Vec<usize> {
 }
 
 /// Where the marks of a relation go, and which way is away from the line. A dimension has none.
-fn mark_places(
-    sketch: &Sketch<f64>,
-    kind: &ConstraintKind<f64>,
-    board: &Board,
-    middle: Pos2,
-) -> Vec<(Pos2, Vec2)> {
+fn mark_places(sketch: &Sketch<f64>, kind: &ConstraintKind<f64>, board: &Board, middle: Pos2) -> Vec<(Pos2, Vec2)> {
     use ConstraintKind::*;
     let screen = |p: Point2| Pos2::from(board.screen(p));
     let point = |p: usize| (screen(sketch.points[p].at), vec2(0.7, -0.7));
@@ -374,7 +367,12 @@ fn mark_places(
         OnCurve { point: p, .. } | Midpoint { point: p, .. } => vec![point(p)],
         Coincident { a, .. } => vec![point(a)],
         Symmetric { a, b, .. } => vec![point(a), point(b)],
-        Horizontal { .. } | Vertical { .. } | Parallel { .. } | Perpendicular { .. } | Equal { .. } | Tangent { .. }
+        Horizontal { .. }
+        | Vertical { .. }
+        | Parallel { .. }
+        | Perpendicular { .. }
+        | Equal { .. }
+        | Tangent { .. }
         | Concentric { .. } => curves_of(kind).into_iter().map(curve).collect(),
         Distance { .. } | LineDistance { .. } | Length { .. } | Radius { .. } | Diameter { .. } | Angle { .. } => {
             vec![]
