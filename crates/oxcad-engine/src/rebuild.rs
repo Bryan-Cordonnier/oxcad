@@ -153,22 +153,12 @@ pub fn build(part: &Part) -> Result<Build, Diagnostic> {
             }
             FeatureKind::Fillet { edges, radius } => {
                 let size = values.positive("the radius", radius)?;
-                let count = bodies.blend(
-                    feature,
-                    edges,
-                    |shape, edges| shape.fillet(edges, size),
-                    |e| blend_error("radius", size, radius, e),
-                )?;
+                let count = bodies.blend(feature, edges, ("radius", size, radius), Shape::fillet)?;
                 format!("{count} edge(s), R{size}")
             }
             FeatureKind::Chamfer { edges, distance } => {
                 let size = values.positive("the distance", distance)?;
-                let count = bodies.blend(
-                    feature,
-                    edges,
-                    |shape, edges| shape.chamfer(edges, size),
-                    |e| blend_error("distance", size, distance, e),
-                )?;
+                let count = bodies.blend(feature, edges, ("distance", size, distance), Shape::chamfer)?;
                 format!("{count} edge(s), {size} mm")
             }
             FeatureKind::Hole(hole) => {
@@ -257,6 +247,16 @@ fn ends(distance: f64, direction: Direction) -> (f64, f64) {
         Direction::Symmetric => (-distance / 2., distance / 2.),
     }
 }
+
+/// For the report: a sum of decimal lengths may end with 0.0000000001.
+fn rounded(length: f64) -> f64 {
+    (length * 1e6).round() / 1e6
+}
+
+fn dot(a: Point3, b: Point3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
 /// Frame of a flat face seen from outside. The origin is the point of its plane nearest to the origin of the part: like
 /// the axes, it does not depend on the outline of the face, which other features change.
 fn face_frame(on_face: Point3, normal: Point3) -> Frame {
@@ -269,16 +269,6 @@ fn face_frame(on_face: Point3, normal: Point3) -> Frame {
         ([-y / level, x / level, 0.], [-x * z / level, -y * z / level, level])
     };
     Frame { origin, x, y, normal }
-}
-
-
-/// For the report: a sum of decimal lengths may end with 0.0000000001.
-fn rounded(length: f64) -> f64 {
-    (length * 1e6).round() / 1e6
-}
-
-fn dot(a: Point3, b: Point3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// Origin and direction of the axis in the frame of the sketch.
@@ -306,9 +296,15 @@ fn kernel_error(feature: &Feature, e: KernelError) -> Diagnostic {
     Diagnostic::new("E0501", format!("`{}` failed in the geometry kernel: {e}", feature.name), feature.span.clone())
 }
 
-fn blend_error(what: &str, size: f64, expr: &Expr, e: KernelError) -> Diagnostic {
-    let message = format!("a {what} of {size} mm does not fit on these edges ({e})");
-    Diagnostic::new("E0505", message, expr.span.clone()).with_hint(format!("try a smaller {what}"))
+/// A size close to the largest one below `size` that `fits`, itself tried; rounded down to 0.01 mm when that is possible.
+fn largest(size: f64, fits: impl Fn(f64) -> bool) -> Option<f64> {
+    let (mut low, mut high) = (0., size);
+    for _ in 0..12 {
+        let middle = (low + high) / 2.;
+        if fits(middle) { low = middle } else { high = middle }
+    }
+    let short = (low * 100.).floor() / 100.;
+    if short > 0. && fits(short) { Some(short) } else { (low > 0.).then_some(low) }
 }
 
 /// One solid per profile, all in one shape.
@@ -702,13 +698,13 @@ impl Bodies<'_> {
         found.map(|plane| (index, plane)).ok_or_else(|| error("E0401", format!("there is no face `{}`", face.name)))
     }
 
-    /// Fillet or chamfer. Returns the number of edges.
+    /// Fillet or chamfer; `size` is its name, value and place in the text. Returns the number of edges.
     fn blend(
         &mut self,
         feature: &Feature,
         queries: &[EdgeQuery],
-        op: impl Fn(&Shape, &[usize]) -> Result<OpResult, KernelError>,
-        error: impl Fn(KernelError) -> Diagnostic,
+        (what, size, expr): (&str, f64, &Expr),
+        op: impl Fn(&Shape, &[usize], f64) -> Result<OpResult, KernelError>,
     ) -> Result<usize, Diagnostic> {
         self.needed(feature)?;
         let owners = queries.iter().map(|q| self.with_edges(q)).collect::<Result<Vec<_>, _>>()?;
@@ -719,9 +715,16 @@ impl Bodies<'_> {
             if own.is_empty() {
                 continue;
             }
-            let edges = solid.shape.edges().map_err(&error)?;
+            let edges = solid.shape.edges().map_err(|e| kernel_error(feature, e))?;
             let selected = find_edges(&solid.names, &edges, &own, &self.merges)?;
-            let result = op(&solid.shape, &selected).map_err(&error)?;
+            let result = op(&solid.shape, &selected, size).map_err(|e| {
+                let message = format!("a {what} of {size} mm does not fit on these edges ({e})");
+                let hint = match largest(size, |s| op(&solid.shape, &selected, s).is_ok()) {
+                    Some(fits) => format!("the largest {what} that fits is about {fits} mm"),
+                    None => format!("try a smaller {what}"),
+                };
+                Diagnostic::new("E0505", message, expr.span.clone()).with_hint(hint)
+            })?;
             let names = after(&result.history, &feature.name, &solid.names, &edges, None);
             *solid = Solid { shape: result.shape, names };
             count += selected.len();
