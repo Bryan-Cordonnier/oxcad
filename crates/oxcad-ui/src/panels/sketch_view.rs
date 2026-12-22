@@ -647,7 +647,8 @@ fn field(app: &mut App, ui: &mut egui::Ui, board: &Board, view: Rect, spots: &[S
     };
     let size = vec2(104., 26.);
     let room = view.shrink2(size / 2. + vec2(4., 4.));
-    let place = Rect::from_center_size(at.clamp(room.min, room.max), size);
+    // A window made very small has no room at all.
+    let place = Rect::from_center_size(at.clamp(room.min, room.max.max(room.min)), size);
     ui.painter().rect_filled(place, 4., ui.visuals().panel_fill);
     ui.painter().rect_stroke(place, 4., Stroke::new(1.5, PREVIEW), egui::StrokeKind::Outside);
     let is_new = measured.is_some();
@@ -671,7 +672,8 @@ fn field(app: &mut App, ui: &mut egui::Ui, board: &Board, view: Rect, spots: &[S
             _ => _ = app.typing.as_mut().map(|t| t.1 = text.clone()),
         }
     }
-    let opens = !field.has_focus() && !field.lost_focus();
+    // Another number may be typed meanwhile, in the bar.
+    let opens = !field.lost_focus() && ui.memory(|m| m.focused().is_none());
     if opens {
         field.request_focus();
     }
