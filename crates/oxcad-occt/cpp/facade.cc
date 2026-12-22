@@ -1,6 +1,7 @@
 #include "oxcad-occt/cpp/facade.h"
 #include "oxcad-occt/src/lib.rs.h"
 
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_BooleanOperation.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBndLib.hxx>
@@ -298,6 +299,19 @@ rust::Vec<EdgeFaces> edges(const Shape &in) {
                     static_cast<size_t>(in.faces.FindIndex(faces.Last()) - 1)}});
   }
   return out;
+}
+
+FacePlane plane(const Shape &in, size_t face) {
+  const TopoDS_Face &f = TopoDS::Face(in.faces.FindKey(static_cast<int>(face) + 1));
+  BRepAdaptor_Surface surface(f, false);
+  if (surface.GetType() != GeomAbs_Plane)
+    return {false, {{0, 0, 0}}, {{0, 0, 0}}};
+  gp_Pln plane = surface.Plane();
+  gp_Pnt p = plane.Location();
+  gp_Dir n = plane.XAxis().Direction().Crossed(plane.YAxis().Direction());
+  if (f.Orientation() == TopAbs_REVERSED)
+    n.Reverse();
+  return {true, {{p.X(), p.Y(), p.Z()}}, {{n.X(), n.Y(), n.Z()}}};
 }
 
 double volume(const Shape &in) {

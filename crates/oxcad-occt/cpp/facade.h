@@ -31,6 +31,7 @@ struct Point;
 struct Segment;
 struct Tool;
 struct EdgeFaces;
+struct FacePlane;
 struct Output;
 struct RawMesh;
 enum class Boolean : std::uint8_t;
@@ -54,6 +55,7 @@ std::array<double, 2> first_wall(const Shape &in, const Shape &tool, const Point
 std::unique_ptr<Shape> group(const Shape &a, const Shape &b);
 size_t solids(const Shape &in);
 rust::Vec<EdgeFaces> edges(const Shape &in);
+FacePlane plane(const Shape &in, size_t face);
 double volume(const Shape &in);
 std::array<double, 6> bounds(const Shape &in);
 RawMesh tessellate(const Shape &in, double deflection, double angle);

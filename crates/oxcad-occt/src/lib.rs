@@ -53,6 +53,11 @@ mod ffi {
     struct EdgeFaces {
         faces: [usize; 2],
     }
+    struct FacePlane {
+        flat: bool,
+        point: Point,
+        normal: Point,
+    }
     struct Triangle {
         points: [u32; 3],
         face: u32,
@@ -85,6 +90,7 @@ mod ffi {
         fn group(a: &Shape, b: &Shape) -> Result<UniquePtr<Shape>>;
         fn solids(shape: &Shape) -> Result<usize>;
         fn edges(shape: &Shape) -> Result<Vec<EdgeFaces>>;
+        fn plane(shape: &Shape, face: usize) -> Result<FacePlane>;
         fn volume(shape: &Shape) -> Result<f64>;
         fn bounds(shape: &Shape) -> Result<[f64; 6]>;
         fn tessellate(shape: &Shape, deflection: f64, angle: f64) -> Result<RawMesh>;
@@ -307,6 +313,12 @@ impl Shape {
     /// For each edge, the faces on its two sides (the same face twice on a seam).
     pub fn edges(&self) -> Result<Vec<[usize; 2]>, KernelError> {
         Ok(ffi::edges(&self.0).map_err(failed)?.into_iter().map(|e| e.faces).collect())
+    }
+
+    /// A point and the outward normal of a flat face, `None` for a curved one.
+    pub fn plane(&self, face: usize) -> Result<Option<[Point3; 2]>, KernelError> {
+        let plane = ffi::plane(&self.0, face).map_err(failed)?;
+        Ok(plane.flat.then_some([plane.point.xyz, plane.normal.xyz]))
     }
 
     /// Exact volume in mm3.

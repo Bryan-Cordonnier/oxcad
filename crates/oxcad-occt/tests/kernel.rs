@@ -304,3 +304,20 @@ fn first_wall_of_a_box_with_a_gap() {
     let beside = block([-5., 40., 4.], [50., 2., 2.]).shape;
     assert_eq!(walls.first_wall(&beside, [-5., 0., 0.], [1., 0., 0.]).unwrap(), None);
 }
+
+#[test]
+fn planes_look_outwards() {
+    // Also after a cut, whose walls come from the reversed faces of the tool.
+    let slot = block([10., 0., 40.], [10., 30., 10.]);
+    let op = cuboid().shape.cut(&slot.shape).unwrap();
+    let mut planes: Vec<_> = (0..op.history.len()).map(|f| op.shape.plane(f).unwrap().unwrap()).collect();
+    planes.sort_by(|a, b| a[1].partial_cmp(&b[1]).unwrap());
+    // Outward walls and slot walls along X: matter is between 0 and 10, then between 20 and 40.
+    let along_x: Vec<_> = planes.iter().filter(|p| p[1][0].abs() > 0.5).map(|p| (p[0][0], p[1][0])).collect();
+    for expected in [(0., -1.), (10., 1.), (20., -1.), (40., 1.)] {
+        assert!(along_x.contains(&expected), "{expected:?} in {along_x:?}");
+    }
+    let round = lying_cylinder(0., 5.);
+    assert_eq!(round.shape.plane(face(&round, FaceOrigin::Segment(0))).unwrap(), None);
+    assert!(round.shape.plane(99).is_err());
+}
