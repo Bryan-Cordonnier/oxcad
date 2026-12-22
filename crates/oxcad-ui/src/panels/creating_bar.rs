@@ -119,7 +119,8 @@ fn choose_plane(ui: &mut egui::Ui, lang: Lang, creating: &mut Creating) -> Optio
 fn sweep(app: &App, ui: &mut egui::Ui, creating: &mut Creating) {
     let lang = app.lang;
     let (Some(part), Some(names)) = (app.session.part(), app.session.names()) else { return };
-    sketch_choice(ui, lang, &names, creating, creating::sketches(part, &creating.base));
+    let sketches = creating::sketches(part, &creating.base);
+    sketch_choice(ui, lang, &names, creating, sketches);
     ui.add_space(6.);
     if creating.tool == Tool::Extrude {
         field(ui, lang, lang.t("Longueur", "Length"), &mut creating.size);

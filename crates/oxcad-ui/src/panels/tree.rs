@@ -36,7 +36,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     .on_hover_text(lang.t("Double-clic : modifier", "Double-click: edit"));
                 // The keyboard has no double-click.
                 if row.double_clicked() || row.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    open = Some(target);
+                    open = Some(target.clone());
                 } else if row.clicked() || row.secondary_clicked() {
                     app.row = Some(target.clone());
                 }

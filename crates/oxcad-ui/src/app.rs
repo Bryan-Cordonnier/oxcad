@@ -393,7 +393,7 @@ impl eframe::App for App {
         let volume = |s: &Session| s.scene.as_ref().is_some_and(|s| !s.mesh.triangles.is_empty());
         let had_volume = volume(&self.session);
         // The first volume of a new part is shown whole.
-        self.fit |= self.session.poll() && !had_volume && volume(&self.session);
+        self.fit |= self.session.poll() && !had_volume && volume(&self.session) && self.sketching.is_none();
         self.watch_the_file(&ctx);
         self.check_close(&ctx);
         self.shortcuts(&ctx);
