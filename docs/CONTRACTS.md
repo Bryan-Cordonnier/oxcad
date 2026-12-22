@@ -13,6 +13,7 @@ oxcad-model: the types all of them share        oxcad-cli: the `oxcad` command
 
 | Type | Rule |
 |---|---|
+| `Values` | The parameters, evaluated. `eval`, `positive` and `point` turn an `Expr` into numbers. |
 | `Part`, `Feature`, `FeatureKind`, `Expr` | What the text means. One `Feature` = one block = one line of the tree. Values stay expressions. |
 | `FaceName` | The only way to designate a face: feature + role. Same type for a query and for a face. Never a number. |
 | `Profile`, `Segment`, `Frame` | Output of the sketch code, input of the kernel. Closed, each segment starts where the previous ends. |
@@ -53,13 +54,10 @@ oxcad-model: the types all of them share        oxcad-cli: the `oxcad` command
 | Interface | new `crates/oxcad-ui/` (and `oxcad-render/`), `crates/oxcad-lang/src/edit.rs` |
 
 The orchestrator owns the rest: `tools/vm/`, `crates/oxcad-cli/`, `examples/`, both `lib.rs` of the engine and the
-language, `expr.rs`, and the root `Cargo.toml` (adding one's own crate or dependency is fine).
+language, and the root `Cargo.toml` (adding one's own crate or dependency is fine).
 
 Tests: each agent adds its own test files. The existing ones quote lines and columns of `examples/`; whoever makes a
 construct supported updates `unsupported_constructs_are_named_with_their_position` in the same commit.
-
-`sketch::profile` uses `expr::Values`, private to the engine: `expr.rs` must move to `oxcad-model` before
-`oxcad-sketch` can exist. The sketch agent asks the orchestrator for that first.
 
 ## Never change alone
 

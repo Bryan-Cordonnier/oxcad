@@ -1,8 +1,8 @@
-use oxcad_model::{BinaryOp, Diagnostic, Expr, ExprKind, ExprPoint, Param, Point2};
+use crate::{BinaryOp, Diagnostic, Expr, ExprKind, ExprPoint, Param, Point2};
 use std::collections::HashMap;
 
 /// Values of the parameters.
-pub(crate) struct Values(HashMap<String, f64>);
+pub struct Values(HashMap<String, f64>);
 
 impl Values {
     /// A parameter can only use the ones above it, so there is no cycle.

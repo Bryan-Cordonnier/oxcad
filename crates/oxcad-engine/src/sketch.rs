@@ -1,5 +1,4 @@
-use crate::expr::Values;
-use oxcad_model::{Diagnostic, Frame, Profile, Segment, Sketch, Span};
+use oxcad_model::{Diagnostic, Frame, Profile, Segment, Sketch, Span, Values};
 
 /// Shorter than this, a segment is a mistake (mm).
 const MIN_LENGTH: f64 = 1e-6;

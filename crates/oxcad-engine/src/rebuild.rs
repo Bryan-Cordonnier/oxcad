@@ -1,4 +1,3 @@
-use crate::expr::Values;
 use crate::names::{after, find_edges, find_face};
 use crate::report::{FeatureReport, Report};
 use crate::sketch;

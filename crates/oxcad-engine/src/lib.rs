@@ -1,7 +1,6 @@
 //! Headless engine: rebuilds a [`Part`] from scratch and says what happened. Its clients (terminal, interface,
 //! MCP server) only see [`build`], [`Build`] and [`write_stl`].
 
-mod expr;
 mod names;
 mod rebuild;
 mod report;
