@@ -19,9 +19,12 @@ pub(crate) const PLANNED: &[&str] = &[
     "offset",
 ];
 
-pub(crate) fn lower(root: &SyntaxNode) -> Result<Part, Vec<Diagnostic>> {
-    let mut lower = Lower { errors: Vec::new() };
-    let part = lower.root(root);
+/// Gives the text of another file.
+pub(crate) type Read<'a> = &'a dyn Fn(&str) -> Result<String, String>;
+
+pub(crate) fn lower(root: &SyntaxNode, read: Option<Read>) -> Result<Part, Vec<Diagnostic>> {
+    let mut lower = Lower { errors: Vec::new(), used: Vec::new() };
+    let part = lower.root(root, read);
     match part {
         Some(part) if lower.errors.is_empty() => Ok(part),
         _ => Err(lower.errors),
@@ -30,6 +33,8 @@ pub(crate) fn lower(root: &SyntaxNode) -> Result<Part, Vec<Diagnostic>> {
 
 pub(crate) struct Lower {
     errors: Vec<Diagnostic>,
+    /// Names given to other parts by `use`.
+    used: Vec<String>,
 }
 
 pub(crate) fn node_span(node: &SyntaxNode) -> Span {
@@ -92,7 +97,7 @@ impl Lower {
         }
     }
 
-    fn root(&mut self, root: &SyntaxNode) -> Option<Part> {
+    fn root(&mut self, root: &SyntaxNode, read: Option<Read>) -> Option<Part> {
         let mut children = root.children();
         let block = children.next();
         let Some((block, words)) = block.map(|b| (b.clone(), header(&b))).filter(|(b, words)| {
@@ -115,6 +120,7 @@ impl Lower {
             let word = tokens(&entry).next().map(|t| t.text().to_string()).unwrap_or_default();
             let key = match entry.kind() {
                 Block if word != "params" => header(&entry).get(1).cloned().unwrap_or_default(),
+                Statement if word == "use" => tokens(&entry).last().map(|t| t.text().to_string()).unwrap_or_default(),
                 _ => word.clone(),
             };
             if !key.is_empty() && !seen.insert(key.clone()) {
@@ -127,7 +133,8 @@ impl Lower {
                     }
                 }
                 (Field, "material") => part.material = self.field_value(&entry).and_then(|v| self.word(&v)),
-                (Block, "params") => part.params = self.params(&entry),
+                (Block, "params") => part.params.extend(self.params(&entry)),
+                (Statement, "use") if read.is_some() => part.params.extend(self.use_part(&entry, read)),
                 (Block, _) => part.features.extend(self.feature(&entry, &word)),
                 _ => self.unknown("entry", &word, node_span(&entry)),
             }
@@ -137,6 +144,43 @@ impl Lower {
 
     fn field_value(&mut self, field: &SyntaxNode) -> Option<SyntaxNode> {
         field.first_child()
+    }
+
+    /// `use "box.part" as box`: the parameters of that part, already evaluated, named `box.wall`.
+    fn use_part(&mut self, entry: &SyntaxNode, read: Option<Read>) -> Vec<Param> {
+        let span = node_span(entry);
+        let words: Vec<_> = tokens(entry).map(|t| t.text().to_string()).collect();
+        let file = entry.first_child().filter(|v| v.kind() == Literal && v.text().to_string().starts_with('"'));
+        let (Some(file), [_, word, alias], Some(read)) = (file, words.as_slice(), read) else {
+            self.error("E0104", "write `use \"file.part\" as name`", span);
+            return Vec::new();
+        };
+        if word != "as" {
+            self.error("E0104", "write `use \"file.part\" as name`", span);
+            return Vec::new();
+        }
+        self.used.push(alias.clone());
+        let file = file.text().to_string();
+        let file = file.trim_matches('"');
+        let params = read(file).and_then(|text| {
+            let render = |e: &Diagnostic| e.render(file, &text);
+            // shortcut: a used part cannot itself use another one, so there is no loop to detect.
+            let part = crate::load(&text).map_err(|errors| errors.first().map(render).unwrap_or_default())?;
+            let values = Values::new(&part.params).map_err(|e| render(&e))?;
+            let number = |p: Param| {
+                let kind = ExprKind::Param(p.name.clone());
+                let value = values.eval(&Expr { kind, ..p.value }).map_err(|e| render(&e))?;
+                Ok(Param {
+                    name: format!("{alias}.{}", p.name),
+                    value: Expr { kind: ExprKind::Number(value), span: span.clone() },
+                })
+            };
+            part.params.into_iter().map(number).collect::<Result<Vec<_>, String>>()
+        });
+        params.unwrap_or_else(|e| {
+            self.error("E0107", format!("cannot use `{file}`: {e}"), span);
+            Vec::new()
+        })
     }
 
     fn params(&mut self, block: &SyntaxNode) -> Vec<Param> {
@@ -544,6 +588,9 @@ impl Lower {
                 };
                 let (left, right) = (self.expr(left), self.expr(right));
                 ExprKind::Binary(op, Box::new(left?), Box::new(right?))
+            }
+            (Member, [object]) if self.used.iter().any(|u| *u == object.text().to_string()) => {
+                ExprKind::Param(node.text().to_string())
             }
             (Member, _) => {
                 self.error(

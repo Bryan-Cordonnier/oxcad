@@ -1,4 +1,4 @@
-use oxcad_lang::{load, parse, set_value};
+use oxcad_lang::{load, load_with, parse, set_value};
 use oxcad_model::*;
 
 const BRACKET: &str = include_str!("../../../examples/equerre.part");
@@ -141,4 +141,28 @@ fn error_range_stops_at_the_value() {
     let text = BRACKET.replace("fit: clearance\n", "fit: a + b   // c\n");
     let error = &load(&text).unwrap_err()[0];
     assert_eq!(&text[error.span.clone()], "a + b");
+}
+
+#[test]
+fn use_reads_the_parameters_of_another_part() {
+    let other = "part \"Box\" { params { wall = 2 \n inner = 10 * wall } }";
+    let text = "part \"Lid\" {\n use \"box.part\" as box\n params { gap = 0.5 \n l = box.inner - 2 * gap }\n}";
+    let read = |file: &str| if file == "box.part" { Ok(other.to_string()) } else { Err("no such file".into()) };
+    let part = load_with(text, &read).unwrap();
+    let values = Values::new(&part.params).unwrap();
+    let value = |name: &str| values.eval(&Expr { kind: ExprKind::Param(name.into()), span: 0..0 }).unwrap();
+    assert_eq!((value("box.inner"), value("l")), (20., 19.));
+    for (from, to, expected) in [
+        ("box.part", "lost.part", "E0107 at x.part:2:2: cannot use `lost.part`: no such file"),
+        ("as box", "box", "E0104 at x.part:2:2: write `use"),
+        ("box.inner", "bax.inner", "E0103 at x.part:4:6"),
+    ] {
+        let text = text.replace(from, to);
+        let errors = load_with(&text, &read).unwrap_err();
+        assert!(errors.iter().any(|e| e.render("x.part", &text).contains(expected)), "{errors:#?}");
+    }
+    // The error of the other file says where it is, and a loop of files ends.
+    let broken = load_with(text, &|_| Ok("part \"Box\" { params { a = b } }".into())).unwrap_err();
+    assert!(broken[0].message.contains("E0201 at box.part:1:27"), "{broken:#?}");
+    assert!(load_with(text, &|_| Ok(text.to_string())).is_err());
 }
