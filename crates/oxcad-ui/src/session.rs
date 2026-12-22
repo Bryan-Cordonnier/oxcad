@@ -3,7 +3,7 @@
 
 use crate::document::{Document, SaveError, write_atomic};
 use crate::scene::{Scene, Selection};
-use crate::words::Names;
+use crate::words::{Names, dimension};
 use crate::worker::{self, Reply, Request};
 use oxcad_model::*;
 use std::io;
@@ -19,6 +19,8 @@ pub enum Slot {
     Field(String, &'static str),
     /// Feature, hole, then 0 along or 1 across.
     HoleAt(String, usize, usize),
+    /// Sketch, then constraint.
+    Dimension(String, String),
 }
 
 /// The user typed a number over a value that follows a parameter or a calculation: we ask, never decide.
@@ -237,6 +239,14 @@ impl Session {
                     _ => None,
                 };
             }
+            Slot::Dimension(feature, name) => {
+                return match &self.feature(feature)?.kind {
+                    FeatureKind::Sketch(s) => {
+                        s.constraints.iter().find(|c| c.name == *name).and_then(|c| dimension(&c.kind)).map(|d| d.0)
+                    }
+                    _ => None,
+                };
+            }
         };
         match (&self.feature(feature)?.kind, field) {
             (FeatureKind::Extrude(e), "distance") => Some(&e.distance),
@@ -284,6 +294,7 @@ impl Session {
         let result = match slot {
             Slot::Param(name) => document.set("params", name, &value),
             Slot::Field(feature, field) => document.set(feature, field, &value),
+            Slot::Dimension(feature, name) => document.set(feature, name, &value),
             Slot::HoleAt(feature, ..) => document.set_in_list(feature, "at", &span, &value),
         };
         self.finish(result);

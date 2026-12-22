@@ -37,7 +37,7 @@ impl Lang {
 
 /// Reads what the user typed, with a comma or a point.
 pub fn typed_number(text: &str) -> Option<f64> {
-    let text = text.trim().trim_end_matches("mm").trim_end().replace(',', ".");
+    let text = text.trim().trim_end_matches("mm").trim_end_matches('°').trim_end().replace(',', ".");
     text.parse().ok().filter(|v: &f64| v.is_finite())
 }
 
@@ -157,6 +157,20 @@ impl Names {
     }
 }
 
+/// The value of a constraint that has one, and what it measures. Lengths are in mm, the angle in degrees.
+pub fn dimension(constraint: &ConstraintKind) -> Option<(&Expr, &'static str, &'static str)> {
+    match constraint {
+        ConstraintKind::Distance { value, .. } | ConstraintKind::LineDistance { value, .. } => {
+            Some((value, "Distance", "Distance"))
+        }
+        ConstraintKind::Length { value, .. } => Some((value, "Longueur", "Length")),
+        ConstraintKind::Radius { value, .. } => Some((value, "Rayon", "Radius")),
+        ConstraintKind::Diameter { value, .. } => Some((value, "Diamètre", "Diameter")),
+        ConstraintKind::Angle { value, .. } => Some((value, "Angle", "Angle")),
+        _ => None,
+    }
+}
+
 fn kind(kind: &FeatureKind) -> (&'static str, &'static str) {
     match kind {
         FeatureKind::Sketch(_) => ("Esquisse", "Sketch"),
@@ -242,6 +256,10 @@ fn reason(lang: Lang, code: &str) -> &'static str {
         "E0301" => lang.t("le contour n'est pas fermé.", "the outline is not closed."),
         "E0302" => lang.t("un trait a une longueur nulle.", "a line has no length."),
         "E0303" => lang.t("le contour n'entoure aucune surface.", "the outline encloses no surface."),
+        "E0304" | "E0305" => lang.t(
+            "les traits de l'esquisse ne forment pas un contour simple.",
+            "the lines of the sketch do not form a simple outline.",
+        ),
         code if code.starts_with("E03") => {
             lang.t("le dessin de l'esquisse ne tient pas.", "the drawing of the sketch does not hold.")
         }

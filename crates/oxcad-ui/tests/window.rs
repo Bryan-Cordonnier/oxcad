@@ -3,6 +3,7 @@
 use egui::{Key, Modifiers, PointerButton, Pos2, Role, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, Node};
+use oxcad_model::FeatureKind;
 use oxcad_ui::app::App;
 use oxcad_ui::scene::Selection;
 use oxcad_ui::session::Target;
@@ -12,6 +13,27 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const BRACKET: &str = include_str!("../../../examples/equerre.part");
+/// A sketch with dimensions.
+const PLATE: &str = r#"part "Plate" {
+    params { h_out = 30 }
+    sketch outline {
+        plane: XY
+        point origin at (0, 0)
+        point p2 near (41, 1)
+        point p3 near (39, 29)
+        line bottom from origin to p2
+        line right from p2 to p3
+        line back from p3 to origin
+        constrain {
+            flat: horizontal(bottom)
+            wide: length(bottom, 40)
+            high: distance(p3, bottom, h_out)
+            corner: angle(bottom, right, 90)
+        }
+    }
+    extrude base_block { profile: outline, distance: 4 }
+}
+"#;
 const SIZE: [f32; 2] = [1280., 800.];
 
 struct Window {
@@ -211,6 +233,19 @@ fn turning_and_choosing() {
 }
 
 #[test]
+fn a_dimension_of_a_sketch() {
+    let mut w = Window::new("sketch", PLATE);
+    w.double_click("Esquisse 1");
+    w.type_in("Cote 1 · Longueur", "50");
+    w.type_in("Cote 3 · Angle", "80");
+    w.harness.key_press(Key::Enter);
+    w.settle();
+    assert_eq!(w.text(), PLATE.replace("(bottom, 40)", "(bottom, 50)").replace("right, 90", "right, 80"));
+    assert!(w.harness.state().session.is_up_to_date());
+    w.capture("21-sketch");
+}
+
+#[test]
 fn a_file_changed_elsewhere_asks() {
     let mut w = Window::new("elsewhere", BRACKET);
     let theirs = BRACKET.replace("w = 30", "w = 31");
@@ -229,13 +264,19 @@ fn a_file_changed_elsewhere_asks() {
 fn nothing_internal_on_the_screen() {
     let internal = |word: &str, text: &str| {
         let part = oxcad_lang::load(text);
-        let names: Vec<String> = part
-            .iter()
-            .flat_map(|p| {
-                let params = p.params.iter().map(|x| x.name.clone());
-                params.chain(p.features.iter().map(|f| f.name.clone())).collect::<Vec<_>>()
-            })
-            .collect();
+        let mut names: Vec<String> = Vec::new();
+        for p in part.iter() {
+            names.extend(p.params.iter().map(|x| x.name.clone()));
+            for f in &p.features {
+                names.push(f.name.clone());
+                if let FeatureKind::Sketch(s) = &f.kind {
+                    let inside = s.points.iter().map(|x| &x.name).chain(s.curves.iter().map(|x| &x.name));
+                    let inside = inside.chain(s.constraints.iter().map(|x| &x.name));
+                    // One letter is also a French word: "a", "c".
+                    names.extend(inside.filter(|n| n.len() > 1).cloned());
+                }
+            }
+        }
         // Comments are the words of the user, `Profile` or `Width` in them is no leak: compare exact words.
         let leak = word.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| names.iter().any(|n| n == w));
         leak || ["_", "`", "E0", "side(", "edge_between", ".part", "{", ";"].iter().any(|c| word.contains(c))
@@ -244,7 +285,16 @@ fn nothing_internal_on_the_screen() {
     let wrong_hole = BRACKET.replacen("(0, -8)", "(90, -8)", 1);
     let wrong_calculation = BRACKET.replace("leg = 50", "leg = 50 / 0");
     let box_part = include_str!("../../../examples/box.part");
-    let cases = [BRACKET, &wrong_radius, &wrong_hole, &wrong_calculation, box_part, "part \"P\" { x"];
+    let cases = [
+        BRACKET,
+        PLATE,
+        &PLATE.replace("length(bottom, 40)", "length(bottom, 0)"),
+        &wrong_radius,
+        &wrong_hole,
+        &wrong_calculation,
+        box_part,
+        "part \"P\" { x",
+    ];
     for (i, text) in cases.into_iter().enumerate() {
         let mut w = Window::new(&format!("words-{i}"), text);
         let features = w.harness.state().session.part().map(|p| p.features.clone()).unwrap_or_default();

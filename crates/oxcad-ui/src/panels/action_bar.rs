@@ -2,9 +2,9 @@
 
 use crate::app::{App, ERROR};
 use crate::session::{Slot, Target};
-use crate::words::{Names, typed_number};
+use crate::words::{Names, dimension, typed_number};
 use egui::{self, Align, Button, ComboBox, Grid, Id, Layout, Panel, ScrollArea, TextEdit};
-use oxcad_model::{EdgeQuery, FeatureKind, clearance_diameter};
+use oxcad_model::{Constraint, ConstraintKind, EdgeQuery, FeatureKind, clearance_diameter};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(4.);
@@ -92,6 +92,11 @@ fn feature(app: &mut App, ui: &mut egui::Ui, names: &Names, name: &str) {
         FeatureKind::Sketch(sketch) => {
             row(ui, lang.t("Plan", "Plane"), &format!("{:?}", sketch.plane));
             row(ui, lang.t("Traits", "Lines"), &sketch.curves.len().to_string());
+            let dimensions = sketch.constraints.iter().filter_map(|c| Some((c, dimension(&c.kind)?)));
+            for (i, (constraint, (_, fr, en))) in dimensions.enumerate() {
+                let label = format!("{} {} · {}", lang.t("Cote", "Dimension"), i + 1, lang.t(fr, en));
+                number(app, ui, names, &label, Slot::Dimension(name.to_string(), constraint.name.clone()));
+            }
             ui.weak(lang.t("Le dessin ne se modifie pas encore ici.", "The drawing cannot be changed here yet."));
         }
         FeatureKind::Extrude(extrude) => {
@@ -156,7 +161,7 @@ fn row(ui: &mut egui::Ui, label: &str, value: &str) {
     });
 }
 
-/// A length in mm. It goes in the part with Enter or when the field is left.
+/// A length, or an angle of a sketch. It goes in the part with Enter or when the field is left.
 fn number(app: &mut App, ui: &mut egui::Ui, names: &Names, label: &str, slot: Slot) {
     let lang = app.lang;
     let shown = app.shown(&slot);
@@ -168,9 +173,17 @@ fn number(app: &mut App, ui: &mut egui::Ui, names: &Names, label: &str, slot: Sl
     if let Some(question) = &question {
         text = lang.number(question.value);
     }
+    let angle = |c: &Constraint| matches!(c.kind, ConstraintKind::Angle { .. });
+    let unit = match &slot {
+        Slot::Dimension(sketch, name) => match app.session.feature(sketch).map(|f| &f.kind) {
+            Some(FeatureKind::Sketch(s)) if s.constraints.iter().any(|c| c.name == *name && angle(c)) => "°",
+            _ => "mm",
+        },
+        _ => "mm",
+    };
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label("mm");
+            ui.label(unit);
             let wrong = typed_number(&text).is_none();
             let mut edit = TextEdit::singleline(&mut text).id(Id::unique(&slot)).desired_width(70.);
             if wrong {
@@ -205,14 +218,14 @@ fn number(app: &mut App, ui: &mut egui::Ui, names: &Names, label: &str, slot: Sl
                 if let Some(param) = &question.param {
                     let param = names.param(lang, param);
                     let everywhere = match lang {
-                        crate::words::Lang::Fr => format!("Changer « {param} » partout : {value} mm"),
-                        crate::words::Lang::En => format!("Change “{param}” everywhere: {value} mm"),
+                        crate::words::Lang::Fr => format!("Changer « {param} » partout : {value} {unit}"),
+                        crate::words::Lang::En => format!("Change “{param}” everywhere: {value} {unit}"),
                     };
                     if ui.add(Button::new(everywhere).wrap()).clicked() {
                         app.session.answer(true);
                     }
                 }
-                let here = format!("{value} mm {}", lang.t("ici seulement", "here only"));
+                let here = format!("{value} {unit} {}", lang.t("ici seulement", "here only"));
                 if ui.button(here).clicked() {
                     app.session.answer(false);
                 }
