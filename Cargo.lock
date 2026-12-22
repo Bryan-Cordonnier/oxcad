@@ -2556,6 +2556,7 @@ dependencies = [
  "oxcad-lang",
  "oxcad-model",
  "oxcad-occt",
+ "oxcad-sketch",
 ]
 
 [[package]]
@@ -2576,6 +2577,13 @@ version = "0.1.0"
 dependencies = [
  "cxx",
  "cxx-build",
+ "oxcad-model",
+]
+
+[[package]]
+name = "oxcad-sketch"
+version = "0.1.0"
+dependencies = [
  "oxcad-model",
 ]
 

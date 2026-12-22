@@ -1,0 +1,9 @@
+[package]
+name = "oxcad-sketch"
+description = "Sketch solver: places constrained points and curves, and finds the closed contours"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+oxcad-model.workspace = true

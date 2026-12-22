@@ -12,3 +12,4 @@ oxcad-model = { path = "crates/oxcad-model" }
 oxcad-lang = { path = "crates/oxcad-lang" }
 oxcad-occt = { path = "crates/oxcad-occt" }
 oxcad-engine = { path = "crates/oxcad-engine" }
+oxcad-sketch = { path = "crates/oxcad-sketch" }
