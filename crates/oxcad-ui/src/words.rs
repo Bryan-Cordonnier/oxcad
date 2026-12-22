@@ -426,7 +426,7 @@ fn written_at<'a>(part: &'a Part, values: &Values, span: &Span) -> Option<(&'a E
     all.into_iter().find(|(e, _)| e.span == *span)
 }
 
-fn reason(lang: Lang, code: &str) -> &'static str {
+pub(crate) fn reason(lang: Lang, code: &str) -> &'static str {
     match code {
         "E0103" => lang.t(
             "cette pièce utilise une possibilité qu'Oxcad ne sait pas encore faire.",

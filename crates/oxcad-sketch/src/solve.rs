@@ -33,6 +33,10 @@ pub struct Solution {
     // shortcut: read at the solution, so a drawing flat or tangent just there may list one wrongly; compare with a
     // nearby position if it bothers the interface.
     pub redundant: Vec<usize>,
+    /// For each point, whether it can still move.
+    pub loose_points: Vec<bool>,
+    /// For each curve, whether it is a circle whose radius can still change.
+    pub loose_radii: Vec<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -59,8 +63,15 @@ pub fn solve(sketch: &Sketch<f64>) -> Result<Solution, SolveError> {
     let Some(x) = solver.settle(&all, &start) else {
         return Err(solver.explain(&all, &start));
     };
-    let (freedom, redundant) = solver.analyse(&all, &x);
-    Ok(Solution { sketch: solver.moved(sketch, &x), freedom, redundant })
+    let (loose, freedom, redundant) = solver.analyse(&all, &x);
+    let (points, radii) = loose.split_at(2 * sketch.points.len());
+    Ok(Solution {
+        sketch: solver.moved(sketch, &x),
+        freedom,
+        redundant,
+        loose_points: points.chunks(2).map(|p| p[0] || p[1]).collect(),
+        loose_radii: radii.to_vec(),
+    })
 }
 
 /// The solved sketch once `point` is pulled towards `target`: the point goes there, or as near as the constraints let
@@ -241,8 +252,8 @@ impl Solver {
         part
     }
 
-    /// Degrees of freedom left, and the constraints that remove none.
-    fn analyse(&self, rules: &[usize], x: &[f64]) -> (usize, Vec<usize>) {
+    /// Whether each variable can still move, degrees of freedom left, and the constraints that remove none.
+    fn analyse(&self, rules: &[usize], x: &[f64]) -> (Vec<bool>, usize, Vec<usize>) {
         let sides = self.equations.sides(x);
         let mut basis: Vec<Vec<f64>> = Vec::new();
         let mut redundant = Vec::new();
@@ -268,7 +279,10 @@ impl Solver {
                 redundant.push(c);
             }
         }
-        (self.free.iter().filter(|f| **f).count() - basis.len(), redundant)
+        // A variable is held when moving it alone is entirely in the directions that the rules forbid.
+        let held = |i: usize| basis.iter().map(|b| b[i] * b[i]).sum::<f64>() > 1. - 1e-9;
+        let loose = self.free.iter().enumerate().map(|(i, free)| *free && !held(i)).collect();
+        (loose, self.free.iter().filter(|f| **f).count() - basis.len(), redundant)
     }
 
     /// Names a smallest group of rules that cannot hold together.

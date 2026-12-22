@@ -391,3 +391,65 @@ fn the_file_changed_by_somebody_else_is_taken() {
     w.click("Annuler");
     assert_eq!(w.text(), BLOCK);
 }
+
+/// From nothing to the files to print, as somebody who only has a mouse would do it; numbers are typed.
+#[test]
+fn a_part_from_nothing_to_the_export() {
+    let mut w = Window::new("whole", DRAWN);
+    let other = w.part.clone();
+    let documents = std::env::temp_dir().join(format!("oxcad-whole-{}", std::process::id()));
+    w.harness.state_mut().documents = documents.clone();
+    w.click("Fichier");
+    w.harness.get_by_label_contains("Nouvelle pièce").click();
+    w.settle();
+    w.part = documents.join("Oxcad").join("Sans titre").join("Pièce 1.part");
+    fs::remove_file(other).unwrap();
+    w.capture("80-new");
+
+    w.click("Nouvelle esquisse");
+    w.capture("81-plane");
+    w.click("Dessus (XY)");
+    w.click("Rectangle");
+    w.click_sketch([-30., -20.]);
+    w.click_sketch([30., 20.]);
+    w.settle();
+    w.capture("82-rectangle");
+    w.click("‹ Esquisse 1");
+    w.click("Cote");
+    w.click_sketch([0., -20.]);
+    w.type_number("50");
+    assert!(w.text().contains(", 50)"), "{}", w.text());
+    w.capture("83-dimension");
+    w.click("✔ Terminer l'esquisse");
+
+    w.click("Extrusion");
+    w.capture("84-extrusion");
+    w.click("✔ Ajouter");
+    assert!(w.text().contains("extrude extrude1"), "{}", w.text());
+
+    // The view still looks at the sketch from above: its middle is on the top face.
+    w.click("Trous");
+    click_at(&mut w, MIDDLE);
+    w.capture("85-hole");
+    w.click("✔ Ajouter");
+    assert!(w.text().contains("hole hole1"), "{}", w.text());
+
+    w.click("Congé");
+    click_until(&mut w, |app| edges(app) == 1);
+    assert!(app(&w).session.is_up_to_date(), "{:?}", app(&w).session.build_error);
+    w.capture("86-fillet");
+    w.click("✔ Ajouter");
+    assert!(w.text().contains("fillet fillet1"), "{}", w.text());
+    w.check_shown("the finished part");
+
+    // The window of the system that asks where to save cannot be driven: the same writing, beside the part.
+    assert!(!disabled(&w, "Exporter en STL…") && !disabled(&w, "Exporter en 3MF…"));
+    w.capture("87-export");
+    let scene = app(&w).session.scene.clone().unwrap();
+    export_stl(&scene, &w.part.with_extension("stl")).unwrap();
+    export_3mf(&scene, &w.part.with_extension("3mf")).unwrap();
+    for extension in ["stl", "3mf"] {
+        assert!(fs::metadata(w.part.with_extension(extension)).unwrap().len() > 200, "{extension}");
+    }
+    fs::remove_dir_all(documents).unwrap();
+}

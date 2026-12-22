@@ -10,6 +10,7 @@ use crate::sketching::Sketching;
 use crate::words::{Lang, typed_number};
 use crate::{creating, sketching};
 use egui::{self, Color32, Event, Key, KeyboardShortcut, Modifiers, Panel, Theme, Visuals};
+use oxcad_model::FeatureKind;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -185,7 +186,10 @@ impl App {
                     (self.notice, self.rejected) = (None, None);
                     self.session.enter(slot, value);
                 }
-                None => self.rejected = Some((slot, text)),
+                None => {
+                    sketching::not_a_number(self);
+                    self.rejected = Some((slot, text));
+                }
             }
         }
     }
@@ -202,6 +206,11 @@ impl App {
             return;
         }
         self.rejected = None;
+        if let Target::Feature(name) = &target
+            && self.session.feature(name).is_some_and(|f| matches!(f.kind, FeatureKind::Sketch(_)))
+        {
+            return sketching::start(self, name);
+        }
         self.session.edit(target);
     }
 
@@ -222,7 +231,6 @@ impl App {
         if self.creating.is_none() {
             self.commit_typing();
             self.session.undo();
-            self.leave_missing_sketch();
         }
     }
 
@@ -230,15 +238,6 @@ impl App {
         if self.creating.is_none() {
             self.commit_typing();
             self.session.redo();
-            self.leave_missing_sketch();
-        }
-    }
-
-    /// The sketch being drawn may be gone after an undo or a change of the file.
-    fn leave_missing_sketch(&mut self) {
-        if self.sketching.as_ref().is_some_and(|s| self.session.feature(&s.sketch).is_none()) {
-            self.sketching = None;
-            self.session.show_until(None);
         }
     }
 
@@ -367,7 +366,6 @@ impl App {
             self.disk_checked = now;
             if self.session.look_at_the_disk() {
                 self.notice = None;
-                self.leave_missing_sketch();
             }
         }
     }
