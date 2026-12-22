@@ -301,6 +301,9 @@ fn a_sketch_that_exists() {
     assert_eq!(w.text(), before);
     assert!(sketching::note_words(w.harness.state()).is_some());
 
+    // One window at a time.
+    drop(w);
+
     let mut w = open("exact", BLOCK, "Esquisse 1");
     w.capture("75-exact");
     w.open_number("80");
