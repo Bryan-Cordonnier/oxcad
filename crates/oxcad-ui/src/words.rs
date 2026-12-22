@@ -381,7 +381,12 @@ fn written_at<'a>(part: &'a Part, values: &Values, span: &Span) -> Option<(&'a E
                 }
                 all.extend(sketch.points.iter().flat_map(|p| &p.at).map(|v| (v, Measure::Length)));
                 for curve in &sketch.curves {
-                    if let SketchCurveKind::Circle { radius, .. } = &curve.kind {
+                    if let SketchCurveKind::Circle { radius, fixed, .. } = &curve.kind {
+                        // The language reads `diameter: d` as the radius `d / 2`: the number written is the diameter.
+                        let radius = match &radius.kind {
+                            ExprKind::Binary(_, diameter, _) if *fixed => &**diameter,
+                            _ => radius,
+                        };
                         // A circle without size is reported on its whole statement.
                         if curve.span == *span {
                             return Some((radius, Measure::Length));

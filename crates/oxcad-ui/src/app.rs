@@ -165,6 +165,8 @@ impl App {
     /// Gives up the changes that could not be saved.
     pub(crate) fn reload(&mut self) {
         self.typing = None;
+        // Their faces and edges were chosen on the version given up.
+        (self.sketching, self.creating) = (None, None);
         if let Some(path) = self.session.document.as_ref().map(|d| d.path().to_path_buf())
             && self.session.open(&path).is_err()
         {

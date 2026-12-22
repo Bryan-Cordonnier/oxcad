@@ -69,7 +69,8 @@ pub fn commands(app: &App) -> Vec<Entry> {
         all.push(entry(Command::Params, file, lang.t("Paramètres", "Parameters"), "", None));
     }
     all.push(entry(Command::NewPart, file, lang.t("Nouvelle pièce", "New part"), "Ctrl+N", None));
-    let busy = app.file_window.then_some("");
+    let busy = lang.t("Une fenêtre de fichier est déjà ouverte.", "A file window is already open.");
+    let busy = app.file_window.then_some(busy);
     all.push(entry(Command::Open, file, lang.t("Ouvrir une pièce…", "Open a part…"), "Ctrl+O", busy));
     all
 }

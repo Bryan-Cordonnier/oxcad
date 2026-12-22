@@ -254,7 +254,14 @@ fn notice(app: &App, ui: &mut egui::Ui) {
         ),
         Some(Notice::InUse(feature, users)) => {
             let Some(names) = app.session.names() else { return };
-            let users: Vec<String> = users.iter().map(|u| names.feature(lang, u)).collect();
+            let users: Vec<String> = users
+                .iter()
+                .map(|u| match app.session.feature(u) {
+                    Some(_) => names.feature(lang, u),
+                    // Not a function: positions that other parts read.
+                    None => lang.t("des positions exportées", "exported positions").into(),
+                })
+                .collect();
             let feature = names.feature(lang, feature);
             let users = users.join(", ");
             let text = match lang {

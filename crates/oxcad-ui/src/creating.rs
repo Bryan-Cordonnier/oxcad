@@ -304,17 +304,20 @@ pub fn clicked(app: &mut App, scene: &Scene, hit: Hit, at: [f32; 2]) {
         Tool::Sketch | Tool::Hole => {
             // The face under the cursor, even next to an edge.
             let Some(shown) = scene.pick_face(&camera, at) else { return };
-            let Some((face, frame)) = creating.flat_face(&scene.face_names[shown]) else { return };
+            let name = &scene.face_names[shown];
+            // Inside a hole of the preview, there is nothing more to choose.
+            if name.feature == creating.name {
+                return;
+            }
+            let Some((face, frame)) = creating.flat_face(name) else { return };
             if creating.tool == Tool::Sketch {
                 let plane = format!("face({face})");
                 return new_sketch(app, &plane);
             }
-            if creating.face.as_ref().is_some_and(|f| *f != face) {
-                // Positions of one face mean nothing on another.
-                if !creating.holes.is_empty() {
-                    creating.refusal = Some(Refusal::OtherFace);
-                    return;
-                }
+            // Positions of one face mean nothing on another.
+            if !creating.holes.is_empty() && creating.face.as_ref() != Some(&face) {
+                creating.refusal = Some(Refusal::OtherFace);
+                return;
             }
             creating.face = Some(face);
             if let Some(position) = on_face(&camera, at, &frame) {
