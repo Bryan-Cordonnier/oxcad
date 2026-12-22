@@ -498,7 +498,8 @@ fn cascade(things: &[Thing], asked: HashSet<&str>) -> Vec<String> {
         let blocks: HashSet<_> =
             things.iter().filter(|t| gone.contains(t.name.as_str())).map(|t| t.node.text_range()).collect();
         let follows = |t: &&Thing| {
-            t.uses.iter().any(|u| gone.contains(u.as_str())) || t.node.ancestors().any(|a| blocks.contains(&a.text_range()))
+            t.uses.iter().any(|u| gone.contains(u.as_str()))
+                || t.node.ancestors().any(|a| blocks.contains(&a.text_range()))
         };
         let more: Vec<_> = things.iter().filter(follows).map(|t| t.name.as_str()).collect();
         gone.extend(more);
