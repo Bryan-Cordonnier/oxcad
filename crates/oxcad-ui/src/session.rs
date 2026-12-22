@@ -525,10 +525,8 @@ pub fn export_stl(scene: &Scene, path: &Path) -> io::Result<()> {
 
 /// One object per body, with its name.
 pub fn export_3mf(scene: &Scene, path: &Path) -> io::Result<()> {
-    let bodies = scene.bodies.iter().map(|(name, triangles)| BuiltBody {
-        name: name.clone(),
-        triangles: triangles.clone(),
-    });
+    let bodies =
+        scene.bodies.iter().map(|(name, triangles)| BuiltBody { name: name.clone(), triangles: triangles.clone() });
     // The writer only reads the bodies, the mesh and the name of the part; the shape cannot leave its thread.
     let build = Build {
         shape: None,

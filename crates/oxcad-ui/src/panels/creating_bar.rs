@@ -3,7 +3,9 @@
 use crate::app::{App, ERROR};
 use crate::creating::{self, Creating, Fit, Refusal, SCREWS, Tool};
 use crate::words::{Lang, Names, not_a_number, typed_number};
-use egui::{self, Align, Button, ComboBox, Layout, Panel, ScrollArea, TextEdit};
+use egui::{
+    self, Align, Button, ComboBox, Layout, Panel, ScrollArea, TextEdit, text::CCursorRange, text_edit::TextEditState,
+};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let lang = app.lang;
@@ -98,11 +100,9 @@ fn choose_plane(ui: &mut egui::Ui, lang: Lang, creating: &mut Creating) -> Optio
     ui.label(lang.t("Sur quel plan dessiner ?", "Draw on which plane?"));
     let mut chosen = None;
     ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
-        for (plane, fr, en) in [
-            ("XY", "Dessus (XY)", "Top (XY)"),
-            ("XZ", "Face (XZ)", "Front (XZ)"),
-            ("YZ", "Droite (YZ)", "Right (YZ)"),
-        ] {
+        for (plane, fr, en) in
+            [("XY", "Dessus (XY)", "Top (XY)"), ("XZ", "Face (XZ)", "Front (XZ)"), ("YZ", "Droite (YZ)", "Right (YZ)")]
+        {
             if ui.button(lang.t(fr, en)).clicked() {
                 chosen = Some(plane);
             }
@@ -249,6 +249,15 @@ fn edges(ui: &mut egui::Ui, lang: Lang, creating: &mut Creating) {
     field(ui, lang, label, &mut creating.size);
 }
 
+/// Typing replaces the number shown, when the field is entered.
+pub(super) fn select_whole(ui: &egui::Ui, field: &egui::Response, text: &str) {
+    if field.gained_focus() || field.double_clicked() {
+        let mut state = TextEditState::load(ui.ctx(), field.id).unwrap_or_default();
+        state.cursor.set_char_range(Some(CCursorRange::select_all_str(text)));
+        state.store(ui.ctx(), field.id);
+    }
+}
+
 /// A dimension of the new function.
 fn field(ui: &mut egui::Ui, lang: Lang, label: &str, text: &mut String) {
     let wrong = typed_number(text).is_none();
@@ -260,6 +269,7 @@ fn field(ui: &mut egui::Ui, lang: Lang, label: &str, text: &mut String) {
                 edit = edit.text_color(ERROR);
             }
             let field = ui.add(edit);
+            select_whole(ui, &field, text);
             let name = ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.label(label));
             field.labelled_by(name.inner.id);
         });

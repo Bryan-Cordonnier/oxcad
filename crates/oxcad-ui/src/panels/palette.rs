@@ -139,14 +139,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(mut palette) = app.palette.take() else { return };
     let mut chosen = None;
     let mut open = true;
-    egui::Window::new("search")
-        .title_bar(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_TOP, [0., 60.])
-        .show(ctx, |ui| {
+    egui::Window::new("search").title_bar(false).resizable(false).anchor(Align2::CENTER_TOP, [0., 60.]).show(
+        ctx,
+        |ui| {
             ui.set_width(320.);
             let label = ui.label(lang.t("Chercher un outil", "Search for a tool"));
-            let id = Id::new("search");
+            let id = Id::unique("search");
             ui.memory_mut(|m| m.request_focus(id));
             let field = ui.add(TextEdit::singleline(&mut palette.query).id(id).desired_width(f32::INFINITY));
             if field.labelled_by(label.id).changed() {
@@ -170,7 +168,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     }
                 }
             });
-        });
+        },
+    );
     if open {
         app.palette = Some(palette);
     }

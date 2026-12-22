@@ -299,9 +299,8 @@ impl PartBuffers {
             p.into_iter().chain(q).chain([id as f32, f32::from(u8::from(selected.contains(&hit)))])
         };
         let faces = corners().flat_map(|(t, f)| t.map(|i| (i, *f)));
-        let faces = faces.flat_map(|(i, f)| {
-            vertex(mesh.positions[i as usize], normals[&(i, f)], f as usize, Hit::Face(f as usize))
-        });
+        let faces = faces
+            .flat_map(|(i, f)| vertex(mesh.positions[i as usize], normals[&(i, f)], f as usize, Hit::Face(f as usize)));
         let segments = mesh.edge_lines.iter().enumerate().filter(|(e, _)| !scene.is_seam(*e));
         let segments = segments.flat_map(|(e, line)| line.windows(2).map(move |s| (e, s[0], s[1])));
         let lines = segments

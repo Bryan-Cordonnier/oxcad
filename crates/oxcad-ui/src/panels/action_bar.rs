@@ -313,6 +313,7 @@ pub(super) fn number(app: &mut App, ui: &mut egui::Ui, names: &Names, label: &st
                 edit = edit.text_color(ERROR);
             }
             let field = ui.add_enabled(app.session.question().is_none(), edit);
+            creating_bar::select_whole(ui, &field, &text);
             if field.changed() {
                 app.typing = Some((slot.clone(), text));
                 app.rejected = None;

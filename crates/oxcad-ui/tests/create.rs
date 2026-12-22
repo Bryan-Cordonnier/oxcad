@@ -6,10 +6,10 @@ use common::{Window, is_internal};
 use egui::{Event, Key, Modifiers, Pos2, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use oxcad_lang::{add_feature, load};
-use oxcad_model::{FeatureKind, HolePositions};
+use oxcad_model::{FaceRole, FeatureKind, HolePositions};
 use oxcad_ui::app::App;
 use oxcad_ui::creating::Tool;
-use oxcad_ui::scene::Scene;
+use oxcad_ui::scene::{Hit, Scene};
 use oxcad_ui::session::{export_3mf, export_stl};
 use oxcad_ui::words::Lang;
 use std::path::Path;
@@ -37,7 +37,7 @@ const BLOCK: &str = r#"part "Bloc" {
 "#;
 
 /// Where the middle of the part is shown: the middle of the view.
-const MIDDLE: Pos2 = Pos2::new(620., 412.);
+const MIDDLE: Pos2 = Pos2::new(590., 412.);
 
 fn app(w: &Window) -> &App {
     w.harness.state()
@@ -74,6 +74,17 @@ fn click_until(w: &mut Window, done: impl Fn(&App) -> bool) -> Pos2 {
 
 fn edges(app: &App) -> usize {
     app.creating.as_ref().map_or(0, |c| c.edges.len())
+}
+
+/// A point of the view where the face made by the fillet is.
+fn on_rounded_face(app: &App) -> Pos2 {
+    let scene = app.session.scene.as_ref().unwrap();
+    let rounded = |at: &Pos2| {
+        let hit = scene.pick(&app.camera, (*at - MIDDLE).into());
+        matches!(hit, Some(Hit::Face(f)) if matches!(scene.face_names[f].role, FaceRole::Blend(..)))
+    };
+    let mut all = (180..660).flat_map(|y| (240..940).map(move |x| Pos2::new(x as f32, y as f32)));
+    all.find(rounded).expect("the rounded face is in the view")
 }
 
 fn expected(text: &str, keyword: &str, name: &str, fields: &[(&str, &str)]) -> String {
@@ -114,6 +125,12 @@ fn an_extrusion() {
     assert_eq!(w.text(), DRAWN);
 
     w.click("Extrusion");
+    // A click in a number and typing replaces it.
+    let field = w.field("Longueur").rect().center();
+    click_at(&mut w, field);
+    w.harness.event(Event::Text("7".into()));
+    w.settle();
+    assert_eq!(w.field("Longueur").accesskit_node().value().as_deref(), Some("7"));
     for (typed, why) in [
         ("0", "Extrusion 1 : 0 mm : la cote doit être plus grande que 0."),
         ("200000", "200000 mm : c'est au plus 100000 mm."),
@@ -132,7 +149,9 @@ fn an_extrusion() {
     check_words(&mut w);
     w.type_in("Longueur", "4");
     w.settle();
-    // Nothing of the new function is in the part: nothing to undo.
+    // Nothing of the new function is in the part: nothing to undo. (In a field, Ctrl+Z is about the typing.)
+    w.harness.key_press(Key::Enter);
+    w.settle();
     w.harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     w.settle();
     assert!(app(&w).creating.is_some() && disabled(&w, "Annuler"));
@@ -188,9 +207,13 @@ fn holes() {
     click_at(&mut w, MIDDLE + vec2(50., 10.));
     let creating = app(&w).creating.as_ref().unwrap();
     assert_eq!(creating.holes.len(), 2, "{:?}", creating.holes);
-    let [x, y] = creating.holes[0].each_ref().map(|v| v.parse::<f64>().unwrap());
-    // The ray through the middle of the block leaves it by its top, here.
-    assert!((x - 5.3).abs() < 2. && (y + 7.4).abs() < 2., "{x} {y}");
+    // Each hole is where it was clicked, on the top of the block.
+    let [first, second] = [0, 1].map(|i| {
+        let [x, y] = creating.holes[i].each_ref().map(|v| v.parse::<f32>().unwrap());
+        let [x, y, _] = app(&w).camera.project([x, y, 10.]);
+        vec2(x, y)
+    });
+    assert!(first.length() < 2. && (second - vec2(50., 10.)).length() < 2., "{first:?} {second:?}");
     w.capture("66-holes");
     check_words(&mut w);
     w.click("✖ Annuler");
@@ -238,7 +261,8 @@ fn a_fillet_and_a_chamfer() {
     // In the preview, a face stands where the edge was: clicking it takes the edge away.
     w.type_in("Rayon", "5");
     w.settle();
-    click_at(&mut w, at);
+    let rounded = on_rounded_face(app(&w));
+    click_at(&mut w, rounded);
     assert_eq!(edges(app(&w)), 0);
     click_at(&mut w, at);
     w.type_in("Rayon", "100");
@@ -290,7 +314,7 @@ fn a_new_sketch() {
 
     w.click("Nouvelle esquisse");
     click_at(&mut w, MIDDLE);
-    assert_eq!(w.text(), expected(BLOCK, "sketch", "sketch1", &[("plane", "face(base.end)")]));
+    assert_eq!(w.text(), expected(BLOCK, "sketch", "sketch1", &[("plane", "face(base.side(r.bottom))")]));
 }
 
 #[test]

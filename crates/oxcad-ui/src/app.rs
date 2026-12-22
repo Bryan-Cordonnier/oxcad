@@ -50,7 +50,7 @@ pub struct App {
     pub creating: Option<Creating>,
     pub lang: Lang,
     pub dark: bool,
-    pub(crate) camera: Camera,
+    pub camera: Camera,
     /// Show the whole part as soon as it is there.
     pub(crate) fit: bool,
     /// A left drag that started beside the part turns the view.

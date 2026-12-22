@@ -150,10 +150,8 @@ fn selection(app: &mut App, ui: &mut egui::Ui, scene: Option<&Scene>) {
 fn status(app: &mut App, ui: &mut egui::Ui, scene: Option<&Scene>) {
     let lang = app.lang;
     let Some(document) = &app.session.document else {
-        let hint = lang.t(
-            "Nouvelle pièce : Ctrl+N. Ouvrir une pièce : Ctrl+O.",
-            "New part: Ctrl+N. Open a part: Ctrl+O.",
-        );
+        let hint =
+            lang.t("Nouvelle pièce : Ctrl+N. Ouvrir une pièce : Ctrl+O.", "New part: Ctrl+N. Open a part: Ctrl+O.");
         card(ui, |ui| _ = ui.label(hint));
         return notice(app, ui);
     };
