@@ -10,6 +10,6 @@ mod threemf;
 
 pub use oxcad_occt::Shape;
 pub use rebuild::{Build, BuiltBody, build};
-pub use report::{FeatureReport, Report};
+pub use report::{FeatureReport, Report, SketchReport};
 pub use stl::write_stl;
 pub use threemf::write_3mf;

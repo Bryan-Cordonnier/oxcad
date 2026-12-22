@@ -24,7 +24,7 @@ fn build_with(text: &str, made: impl Fn(&str, &Values) -> Vec<Profile>) -> Resul
     let part = oxcad_lang::load_with(text, &read).unwrap_or_else(|e| panic!("{e:#?}"));
     let surfaces = |feature: &Feature, sketch: &Sketch, values: &Values| match made(&feature.name, values) {
         made if made.is_empty() => sketch::profiles(sketch, &feature.span, values),
-        made => Ok(made),
+        made => Ok((made, SketchReport { freedom: 0, redundant: Vec::new() })),
     };
     rebuild(&part, surfaces).map_err(|e| e.render("x.part", text))
 }

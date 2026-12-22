@@ -54,6 +54,7 @@ holes. Name the sides of a rectangle `r.bottom`: the language reads `side(r.bott
   `face_names`, or `unnamed`, is in the same case: refuse the choice, say why.
 - `bodies`: one entry per body, with its name and its triangles. A finished part has `report.pieces == 1`; otherwise ask
   before an export (decision of 20/12).
+- `report.features[i].sketch`: for a sketch, the degrees of freedom left and the names of the constraints in excess.
 - A parameter whose name has a dot (`box.wall`) comes from a `use`: show it, never edit it.
 - Face and edge numbers change at each rebuild: keep names, never numbers.
 - The language reads `start`, `end`, `side(...)`, `inside(...)` (shell) and `face(edge_between(...))` (fillet, chamfer,
@@ -135,6 +136,4 @@ a name starting with `oxcad` and its own `<name> fond` line in the VM's `/var/mn
 
 ## Agreed next (22/12)
 
-1. Geometry, with the sketch code: `Report` carries the degrees of freedom left and the constraints in excess, lost
-   today at `sketch::profile`.
-2. Interface: `set_value` reaches a dimension written in `constrain`, and the positions after a drag are written back.
+1. Interface: `set_value` reaches a dimension written in `constrain`, and the positions after a drag are written back.

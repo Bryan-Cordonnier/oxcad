@@ -99,3 +99,23 @@ fn sketch_errors_have_a_position() {
         assert!(error.contains(expected), "missing {expected} in {error}");
     }
 }
+
+#[test]
+fn the_report_says_how_well_a_sketch_is_defined() {
+    let sketch = |text: &str| rebuild(text).unwrap().report.features[0].clone();
+    let whole = sketch(PLATE).sketch.unwrap();
+    assert_eq!((whole.freedom, whole.redundant.len()), (0, 0));
+    // Without its width, the plate can still stretch.
+    let loose = PLATE.replace("            width: length(top, w)\n", "");
+    assert_eq!(sketch(&loose).sketch.unwrap().freedom, 1);
+    assert!(rebuild(&loose).unwrap().report.to_string().contains("1 degree(s) of freedom left"));
+    // The height is given twice, and agrees.
+    let twice = PLATE.replace("            width:", "            again: distance(p4, o, h)\n            width:");
+    let found = sketch(&twice).sketch.unwrap();
+    assert_eq!((found.freedom, found.redundant.len()), (0, 1));
+    assert!(rebuild(&twice).unwrap().report.to_string().contains(&format!("in excess: {}", found.redundant[0])));
+    // Exact positions leave nothing free, and only sketches are concerned.
+    let b = rebuild(include_str!("../../../examples/equerre.part")).unwrap();
+    assert!(b.report.to_string().contains("closed, 6 segments, fully defined"), "{}", b.report);
+    assert!(b.report.features[1].sketch.is_none());
+}

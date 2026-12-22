@@ -1,5 +1,5 @@
 use crate::names::{Merges, after, edge_query, find_edges, find_face};
-use crate::report::{FeatureReport, Report};
+use crate::report::{FeatureReport, Report, SketchReport};
 use crate::sketch;
 use oxcad_model::*;
 use oxcad_occt::{Contact, OpResult, Shape, extrude, revolve};
@@ -71,7 +71,7 @@ pub fn build(part: &Part) -> Result<Build, Diagnostic> {
 /// `surfaces` turns a sketch into profiles, all in the same frame.
 fn rebuild(
     part: &Part,
-    surfaces: impl Fn(&Feature, &Sketch, &Values) -> Result<Vec<Profile>, Diagnostic>,
+    surfaces: impl Fn(&Feature, &Sketch, &Values) -> Result<(Vec<Profile>, SketchReport), Diagnostic>,
 ) -> Result<Build, Diagnostic> {
     let values = Values::new(&part.params)?;
     let mut sketches: HashMap<&str, Vec<Profile>> = HashMap::new();
@@ -83,15 +83,17 @@ fn rebuild(
         let kernel = |e: KernelError| kernel_error(feature, e);
         let name = feature.name.as_str();
         let before = bodies.volume().map_err(kernel)?;
+        let mut defined = None;
         let detail = match &feature.kind {
             FeatureKind::Sketch(sketch) => {
-                let profiles = surfaces(feature, sketch, &values)?;
+                let (profiles, report) = surfaces(feature, sketch, &values)?;
                 let segments: usize = profiles.iter().flat_map(Profile::contours).map(<[_]>::len).sum();
                 let detail = match profiles.iter().flat_map(Profile::contours).count() {
                     1 => format!("closed, {segments} segments"),
                     n => format!("{n} closed contours, {segments} segments"),
                 };
                 sketches.insert(name, profiles);
+                defined = Some(report);
                 detail
             }
             FeatureKind::Extrude(e) => {
@@ -189,7 +191,12 @@ fn rebuild(
             }
         };
         let volume = bodies.volume().map_err(kernel)?;
-        features.push(FeatureReport { name: name.to_string(), detail, volume_change: volume - before });
+        features.push(FeatureReport {
+            name: name.to_string(),
+            detail,
+            volume_change: volume - before,
+            sketch: defined,
+        });
     }
     finish(part, bodies, features, end_of_part)
 }

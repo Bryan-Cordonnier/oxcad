@@ -24,6 +24,30 @@ pub struct FeatureReport {
     pub detail: String,
     /// In mm3.
     pub volume_change: f64,
+    /// For a sketch only.
+    pub sketch: Option<SketchReport>,
+}
+
+/// How well the constraints of a sketch place it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SketchReport {
+    /// Degrees of freedom left; 0 is fully defined.
+    pub freedom: usize,
+    /// Names of the constraints that repeat what others say: harmless, but in excess.
+    pub redundant: Vec<String>,
+}
+
+impl fmt::Display for SketchReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.freedom {
+            0 => write!(f, "fully defined")?,
+            n => write!(f, "{n} degree(s) of freedom left")?,
+        }
+        if !self.redundant.is_empty() {
+            write!(f, ", {} constraint(s) in excess: {}", self.redundant.len(), self.redundant.join(", "))?;
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Display for Report {
@@ -43,6 +67,9 @@ impl fmt::Display for Report {
         let width = self.features.iter().map(|x| x.name.chars().count()).max().unwrap_or(0);
         for feature in &self.features {
             write!(f, "  {:width$}  ok  {}", feature.name, feature.detail)?;
+            if let Some(sketch) = &feature.sketch {
+                write!(f, ", {sketch}")?;
+            }
             if feature.volume_change != 0. {
                 write!(f, ", {:+.2} cm3", feature.volume_change / 1000.)?;
             }

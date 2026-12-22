@@ -86,10 +86,7 @@ fn unsupported_constructs_are_named_with_their_position() {
                 "error E0103 at x.part:14:9: `rect` is not supported yet",
             ],
         ),
-        (
-            SPOOL,
-            &["error E0103 at x.part:13:9: `rect` is not supported yet"],
-        ),
+        (SPOOL, &["error E0103 at x.part:13:9: `rect` is not supported yet"]),
     ] {
         let errors = errors(text);
         assert!(errors.iter().all(|e| e.contains("E0103")), "{errors:#?}");

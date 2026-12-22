@@ -53,8 +53,10 @@ fn holes_and_islands() {
     let axis = d.line(p, q);
     d.0.curves[axis].construction = true;
     let found = regions(&d.0).unwrap();
-    let areas: Vec<(f64, Vec<f64>)> =
-        found.iter().map(|r| (signed_area(&r.segments).round(), r.holes.iter().map(|h| signed_area(h).round()).collect())).collect();
+    let areas: Vec<(f64, Vec<f64>)> = found
+        .iter()
+        .map(|r| (signed_area(&r.segments).round(), r.holes.iter().map(|h| signed_area(h).round()).collect()))
+        .collect();
     assert_eq!(areas, [(10_000., vec![3_600., 79.]), (900., vec![]), (100., vec![])]);
 }
 
@@ -161,7 +163,9 @@ fn tangent_corners_are_not_crossings() {
         d.line(p[3], p[4]);
         d.line(p[4], p[0]);
         let found = regions(&d.0).unwrap();
-        assert!((signed_area(&found[0].segments) - ((r + 1.) * (r + 1.) - r * r * (1. - PI / 4.))).abs() < 1e-6 * r.max(1.));
+        assert!(
+            (signed_area(&found[0].segments) - ((r + 1.) * (r + 1.) - r * r * (1. - PI / 4.))).abs() < 1e-6 * r.max(1.)
+        );
     }
 }
 
