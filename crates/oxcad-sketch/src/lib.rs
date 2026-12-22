@@ -1,9 +1,11 @@
 //! From a sketch as written to exact positions and closed contours:
 //! [`evaluate`] -> [`solve`] -> [`regions`]. No kernel here.
 
+mod contour;
 mod equations;
 mod solve;
 
+pub use contour::{Region, regions};
 pub use solve::{Solution, SolveError, solve};
 
 use oxcad_model::*;
