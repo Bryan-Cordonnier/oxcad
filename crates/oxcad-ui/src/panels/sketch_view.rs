@@ -6,7 +6,7 @@ use crate::sketching::{self, Along, Board, Drawing, Element, Gauge, Item, Place,
 use crate::words::{Lang, typed_number};
 use egui::{
     self, Color32, FontId, Id, Key, Label, Painter, PointerButton, Pos2, Rect, Shape, Stroke, TextEdit, UiBuilder, Vec2,
-    text::{CCursor, CCursorRange},
+    text::CCursorRange,
     text_edit::TextEditState,
     vec2,
 };
@@ -657,7 +657,7 @@ fn field(app: &mut App, ui: &mut egui::Ui, board: &Board, view: Rect, spots: &[S
         _ => return,
     };
     let wrong = typed_number(&text).is_none();
-    let mut edit = TextEdit::singleline(&mut text).id(Id::new("sketch value")).font(FontId::proportional(14.));
+    let mut edit = TextEdit::singleline(&mut text).id(Id::unique("sketch value")).font(FontId::proportional(14.));
     if wrong {
         edit = edit.text_color(ERROR);
     }
@@ -674,8 +674,7 @@ fn field(app: &mut App, ui: &mut egui::Ui, board: &Board, view: Rect, spots: &[S
     if field.gained_focus() {
         // Typing replaces the number shown.
         let mut state = TextEditState::load(ui.ctx(), field.id).unwrap_or_default();
-        let all = CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()));
-        state.cursor.set_char_range(Some(all));
+        state.cursor.set_char_range(Some(CCursorRange::select_all_str(&text)));
         state.store(ui.ctx(), field.id);
     }
     if !field.lost_focus() {
