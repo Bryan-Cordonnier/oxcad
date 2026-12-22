@@ -426,12 +426,13 @@ impl Session {
             }
             return;
         }
-        let span = self.expr(slot).map(|e| e.span.clone());
-        let (Some(document), Some(span)) = (&mut self.document, span) else { return };
+        let Some(document) = &mut self.document else { return };
         let result = match slot {
             Slot::Param(name) => document.set("params", name, &value),
             Slot::Field(feature, field) => document.set(feature, field, &value),
-            Slot::HoleAt(feature, ..) => document.set_in_list(feature, "at", &span, &value),
+            Slot::HoleAt(feature, hole, axis) => {
+                document.set(feature, &format!("at[{hole}].{}", ["x", "y"][*axis]), &value)
+            }
             Slot::Dimension(..) | Slot::Shape(..) => unreachable!("they have a sketch"),
         };
         self.finish(result);
