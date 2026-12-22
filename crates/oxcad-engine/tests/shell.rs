@@ -56,7 +56,7 @@ fn only_one_extrusion_of_a_body() {
 #[test]
 fn impossible_shells() {
     let with = |face: &str, t: &str| bin(&format!("shell h {{ open_faces: [{face}], thickness: {t} }}\n"));
-    assert!(fails(&with("bin.end", "15"), "E0506", "15").contains("hint: try a smaller thickness"));
+    assert!(fails(&with("bin.end", "15"), "E0506", "15").contains("hint: the largest that fits is about "));
     fails(&with("bin.end", "100"), "E0506", "100");
     fails(&with("bin.end", "0"), "E0203", "0");
     fails(&with("bin.side(nope)", "2"), "E0401", "bin.side(nope)");

@@ -146,7 +146,7 @@ pub fn build(part: &Part) -> Result<Build, Diagnostic> {
                 if degrees > 360. {
                     let message = format!("the angle is at most 360 degrees, it is {degrees}");
                     let span = r.angle.as_ref().map_or(feature.span.clone(), |a| a.span.clone());
-                    return Err(Diagnostic::new("E0203", message, span));
+                    return Err(Diagnostic::new("E0203", message, span).with_limit(360.));
                 }
                 let solid = sweep(feature, profiles, |p| revolve(p, origin, axis, degrees.to_radians()))?;
                 bodies.join(feature, solid, &r.body)?;
@@ -261,7 +261,8 @@ pub(crate) fn within_reach(what: &str, value: f64, span: &Span) -> Result<f64, D
     if value.abs() <= LARGEST {
         return Ok(value);
     }
-    Err(Diagnostic::new("E0203", format!("{what} is at most {LARGEST} mm, it is {value}"), span.clone()))
+    Err(Diagnostic::new("E0203", format!("{what} is at most {LARGEST} mm, it is {value}"), span.clone())
+        .with_limit(LARGEST))
 }
 
 fn length(values: &Values, name: &str, expr: &Expr) -> Result<f64, Diagnostic> {
@@ -678,7 +679,8 @@ impl Bodies<'_> {
 
     /// See [`Build::hole_frames`].
     fn hole_frames(&self) -> Result<Vec<Option<Frame>>, KernelError> {
-        let faces = self.list.iter().flat_map(|b| b.solid.names.iter().enumerate().map(|(i, n)| (&b.solid.shape, i, n)));
+        let faces =
+            self.list.iter().flat_map(|b| b.solid.names.iter().enumerate().map(|(i, n)| (&b.solid.shape, i, n)));
         faces
             .map(|(shape, face, name)| {
                 Ok(shape.plane(face)?.map(|[on_face, normal]| {
@@ -791,11 +793,13 @@ impl Bodies<'_> {
             let selected = find_edges(&solid.names, &edges, &own, &self.merges)?;
             let result = op(&solid.shape, &selected, size).map_err(|e| {
                 let message = format!("a {what} of {size} mm does not fit on these edges ({e})");
-                let hint = match largest(size, |s| op(&solid.shape, &selected, s).is_ok()) {
-                    Some(fits) => format!("the largest {what} that fits is about {fits} mm"),
-                    None => format!("try a smaller {what}"),
-                };
-                Diagnostic::new("E0505", message, expr.span.clone()).with_hint(hint)
+                let error = Diagnostic::new("E0505", message, expr.span.clone());
+                match largest(size, |s| op(&solid.shape, &selected, s).is_ok()) {
+                    Some(fits) => {
+                        error.with_hint(format!("the largest {what} that fits is about {fits} mm")).with_limit(fits)
+                    }
+                    None => error.with_hint(format!("try a smaller {what}")),
+                }
             })?;
             let names = after(&result.history, &feature.name, &solid.names, &edges, None);
             *solid = Solid { shape: result.shape, names };
@@ -826,7 +830,11 @@ impl Solid {
         let open = shell.open_faces.iter().map(|f| find_face(&self.names, f)).collect::<Result<Vec<_>, _>>()?;
         let op = self.shape.shell(&open, thickness).map_err(|e| {
             let message = format!("walls of {thickness} mm do not fit in this body ({e})");
-            Diagnostic::new("E0506", message, shell.thickness.span.clone()).with_hint("try a smaller thickness")
+            let error = Diagnostic::new("E0506", message, shell.thickness.span.clone());
+            match largest(thickness, |t| self.shape.shell(&open, t).is_ok()) {
+                Some(fits) => error.with_hint(format!("the largest that fits is about {fits} mm")).with_limit(fits),
+                None => error.with_hint("try a smaller thickness"),
+            }
         })?;
         let names = after(&op.history, &feature.name, &self.names, &[], None);
         Ok(Solid { shape: op.shape, names })

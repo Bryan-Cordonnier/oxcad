@@ -21,7 +21,7 @@ oxcad-model: the types all of them share        oxcad-cli: the `oxcad` command
 | `Profile`, `Segment`, `Frame` | Output of the sketch code, input of the kernel. Closed, each segment starts where the previous ends. See below. |
 | `FaceOrigin` | Every kernel operation returns one per output face, in face order. Without it an operation is not accepted. |
 | `Mesh` | Shared vertices, triangles counter-clockwise from outside. `triangle_faces` indexes `Build::face_names`, `edge_lines` follows `Build::edges`. |
-| `Diagnostic` | Code, English message, byte range, hint. |
+| `Diagnostic` | Code, English message, byte range, hint, and `limit`: the largest value accepted there, when the engine knows it. |
 
 ### Segments: lines and arcs
 
