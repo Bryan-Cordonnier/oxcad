@@ -164,6 +164,8 @@ fn drawing(
         if curve.construction {
             painter.extend(Shape::dashed_line(&points, stroke, 7., 5.));
         } else {
+            // An edge around it, to be seen on a light face too.
+            painter.add(Shape::line(points.clone(), Stroke::new(4., colors.back)));
             painter.add(Shape::line(points, stroke));
         }
     }
@@ -669,19 +671,21 @@ fn field(app: &mut App, ui: &mut egui::Ui, board: &Board, view: Rect, spots: &[S
             _ => _ = app.typing.as_mut().map(|t| t.1 = text.clone()),
         }
     }
-    if field.gained_focus() {
-        // Typing replaces the number shown.
+    let opens = !field.has_focus() && !field.lost_focus();
+    if opens {
+        field.request_focus();
+    }
+    // Typing replaces the number shown, also after the second click of a double-click.
+    if opens || field.double_clicked() {
         let mut state = TextEditState::load(ui.ctx(), field.id).unwrap_or_default();
         state.cursor.set_char_range(Some(CCursorRange::select_all_str(&text)));
         state.store(ui.ctx(), field.id);
     }
-    if !field.lost_focus() {
-        if !field.has_focus() {
-            field.request_focus();
+    if field.lost_focus() {
+        if !is_new {
+            app.commit_typing();
+        } else if ui.input(|i| i.key_pressed(Key::Enter)) {
+            sketching::enter_measure(app);
         }
-    } else if !is_new {
-        app.commit_typing();
-    } else if ui.input(|i| i.key_pressed(Key::Enter)) {
-        sketching::enter_measure(app);
     }
 }

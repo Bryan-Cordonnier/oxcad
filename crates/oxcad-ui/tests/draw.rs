@@ -76,6 +76,7 @@ fn a_closed_outline_with_its_dimensions() {
     assert_eq!(freedom(&w), 2);
 
     w.harness.key_press(Key::Escape);
+    w.harness.run();
     w.click("Cote");
     w.click_sketch([20., 0.]);
     w.capture("62-dimension-field");
@@ -324,7 +325,6 @@ fn nothing_internal_while_drawing() {
             w.click_sketch([20., 0.]);
             w.check_shown(&format!("tool {tool}, started"));
         }
-        w.harness.key_press(Key::Escape);
         sketching::choose(w.harness.state_mut(), 0);
         w.click_sketch([45., 20.]);
         let started = &w.harness.state().sketching.as_ref().unwrap().element;
