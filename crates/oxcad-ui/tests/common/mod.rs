@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-/// A sketch with dimensions.
+/// A sketch with dimensions. No name in it is a word of the window, such as "back" or "corner".
 pub const PLATE: &str = r#"part "Plate" {
     params { h_out = 30 }
     sketch outline {
@@ -25,12 +25,12 @@ pub const PLATE: &str = r#"part "Plate" {
         point p3 near (39, 29)
         line bottom from origin to p2
         line right from p2 to p3
-        line back from p3 to origin
+        line slope from p3 to origin
         constrain {
             flat: horizontal(bottom)
             wide: length(bottom, 40)
             high: distance(p3, bottom, h_out)
-            corner: angle(bottom, right, 90)
+            square: angle(bottom, right, 90)
         }
     }
     extrude base_block { profile: outline, distance: 4 }
@@ -238,7 +238,7 @@ pub fn is_internal(word: &str, part: Option<&Part>) -> bool {
         }
     }
     // Plain words of the window ("First wall") or of the comments of the examples, which are also names there.
-    names.retain(|n| !["wall", "axle", "plate", "back", "corner", "origin"].contains(&n.as_str()));
+    names.retain(|n| !["wall", "axle", "plate"].contains(&n.as_str()));
     // Comments are the words of the user, `Profile` or `Width` in them is no leak: compare exact words.
     let leak = word.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| names.iter().any(|n| n == w));
     leak || ["_", "`", "E0", "side(", "edge_between", ".part", "{", ";", "["].iter().any(|c| word.contains(c))
