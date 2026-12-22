@@ -3,15 +3,17 @@
 mod common;
 
 use common::{Window, is_internal};
-use egui::{Event, Key, Modifiers, Pos2, Role, vec2};
+use egui::{Event, Key, Modifiers, Pos2, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use oxcad_lang::{add_feature, load};
 use oxcad_model::{FeatureKind, HolePositions};
 use oxcad_ui::app::App;
 use oxcad_ui::creating::Tool;
+use oxcad_ui::scene::Scene;
 use oxcad_ui::session::{export_3mf, export_stl};
 use oxcad_ui::words::Lang;
-use std::fs;
+use std::path::Path;
+use std::{fs, io};
 
 const DRAWN: &str = r#"part "Plaque" {
     sketch outline {
@@ -234,6 +236,8 @@ fn a_fillet_and_a_chamfer() {
     w.capture("69-fillet");
     check_words(&mut w);
     // In the preview, a face stands where the edge was: clicking it takes the edge away.
+    w.type_in("Rayon", "5");
+    w.settle();
     click_at(&mut w, at);
     assert_eq!(edges(app(&w)), 0);
     click_at(&mut w, at);
@@ -243,9 +247,10 @@ fn a_fillet_and_a_chamfer() {
     assert!(says(&w, "c'est trop grand pour ces arêtes : au plus "), "{:?}", w.words());
     w.capture("70-too-large");
     check_words(&mut w);
-    w.harness.key_press(Key::Escape);
-    w.harness.key_press(Key::Escape);
-    w.settle();
+    for _ in 0..2 {
+        w.harness.key_press(Key::Escape);
+        w.settle();
+    }
     assert_eq!(w.text(), BLOCK);
 
     w.click("Congé");
@@ -351,7 +356,7 @@ fn a_new_part() {
     w.capture("75-new-part");
     check_words(&mut w);
     w.click("Fichier");
-    w.harness.get_by_role_and_label(Role::Button, "Nouvelle pièce Ctrl+N").click();
+    w.harness.get_by_label_contains("Nouvelle pièce").click();
     w.settle();
     assert!(folder.join("Pièce 2.part").exists());
     assert_eq!(fs::read_to_string(folder.join("Pièce 1.part")).unwrap(), first);
@@ -363,10 +368,9 @@ fn exports() {
     let w = Window::new("export", BLOCK);
     assert!(!disabled(&w, "Exporter en STL…") && !disabled(&w, "Exporter en 3MF…"));
     let scene = app(&w).session.scene.clone().unwrap();
-    for (name, export, start) in [
-        ("stl", export_stl as fn(&_, &_) -> _, &b""[..]),
-        ("3mf", export_3mf as fn(&_, &_) -> _, &b"PK"[..]),
-    ] {
+    type Export = fn(&Scene, &Path) -> io::Result<()>;
+    let formats: [(&str, Export, &[u8]); 2] = [("stl", export_stl, b""), ("3mf", export_3mf, b"PK")];
+    for (name, export, start) in formats {
         let path = w.part.with_extension(name);
         export(&scene, &path).unwrap();
         let bytes = fs::read(&path).unwrap();
