@@ -52,7 +52,14 @@ oxcad-model: the types all of them share        oxcad-cli: the `oxcad` command
 | Sketch | `crates/oxcad-engine/src/sketch.rs` (to move to a new `crates/oxcad-sketch/`), `crates/oxcad-lang/src/lower_sketch.rs` |
 | Interface | new `crates/oxcad-ui/` (and `oxcad-render/`), `crates/oxcad-lang/src/edit.rs` |
 
-`tools/vm/` and the root `Cargo.toml` belong to the orchestrator; adding one's own crate or dependency is fine.
+The orchestrator owns the rest: `tools/vm/`, `crates/oxcad-cli/`, `examples/`, both `lib.rs` of the engine and the
+language, `expr.rs`, and the root `Cargo.toml` (adding one's own crate or dependency is fine).
+
+Tests: each agent adds its own test files. The existing ones quote lines and columns of `examples/`; whoever makes a
+construct supported updates `unsupported_constructs_are_named_with_their_position` in the same commit.
+
+`sketch::profile` uses `expr::Values`, private to the engine: `expr.rs` must move to `oxcad-model` before
+`oxcad-sketch` can exist. The sketch agent asks the orchestrator for that first.
 
 ## Never change alone
 
