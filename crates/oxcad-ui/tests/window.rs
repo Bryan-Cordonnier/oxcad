@@ -141,7 +141,7 @@ fn a_dimension_of_a_sketch() {
     w.settle();
     assert!(w.text().contains("h_out = 30"), "nothing changes before the answer");
     w.capture("24-sketch-question");
-    w.click("Changer « Paramètre 1 » partout : 35 mm");
+    w.click("Changer « Paramètre 1 » partout : 35 mm");
     assert!(w.text().contains("h_out = 35"));
     w.click("✔ Terminer l'esquisse");
     assert!(w.harness.state().sketching.is_none() && w.harness.state().session.can_export());

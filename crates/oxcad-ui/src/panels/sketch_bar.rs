@@ -183,6 +183,6 @@ fn state(app: &App, ui: &mut egui::Ui) {
     match &d.open {
         _ if d.sketch.curves.is_empty() => {}
         Some(error) => _ = ui.label(capital(words::reason(lang, error.code))),
-        None => _ = ui.label(lang.t("✔ Le contour est fermé.", "✔ The outline is closed.")),
+        None => _ = ui.label(lang.t("✔ Le contour est fermé.", "✔ The drawing is closed.")),
     }
 }
