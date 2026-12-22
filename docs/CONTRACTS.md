@@ -101,7 +101,11 @@ holes. Name the sides of a rectangle `r.bottom`: the language reads `side(r.bott
 
 ## Error codes (stable, never reused)
 
-`E01xx` language, `E02xx` values and references, `E03xx` sketch (`E0304` more than two curves at a corner, `E0305` curves cross or touch, `E0306` arc not round, `E0307` constraints in conflict), `E04xx` faces and edges, `E05xx` geometry.
+`E01xx` language, `E02xx` values and references, `E03xx` sketch (`E0304` more than two curves at a corner, `E0305` curves cross or touch, `E0306` arc not round, `E0307` constraints in conflict), `E04xx` faces, edges and bodies, `E05xx` geometry.
+
+`E0107` file of a `use`, `E0405` face not flat, `E0406` face that cannot stop an extrusion, `E0410` unknown body,
+`E0411` bodies apart, `E0412` contact along an edge or at a point, `E0506` shell too thick, `E0507` solids of one sketch
+that touch, `E0508` axis outside of the sketch plane.
 
 ## Who owns what
 
