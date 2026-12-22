@@ -1,6 +1,6 @@
 //! The 3D view: turn, move, zoom, point at faces and edges. The state of the part is written over it.
 
-use crate::app::{App, ERROR, Notice};
+use crate::app::{App, ERROR, Format, Notice};
 use crate::creating;
 use crate::document::SaveError;
 use crate::panels::sketch_view;
@@ -20,6 +20,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if let Some(scene) = &scene {
         if std::mem::take(&mut app.fit) {
             app.camera.fit(&scene.mesh.positions, rect.size().into());
+            // An empty part has nothing to fit: a few centimetres across.
+            if scene.mesh.positions.is_empty() {
+                app.camera.scale = 0.2;
+            }
         }
         navigate(app, ui, &response, scene, at);
         if !response.dragged() {
@@ -51,8 +55,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     }
-    let selected = scene.as_ref().and_then(|s| s.find(app.session.selection.as_ref()?));
-    render::paint(ui, rect, scene.clone(), app.camera, app.dark, [hover, selected]);
+    let selected = scene.as_ref().map_or_else(Vec::new, |scene| match &app.creating {
+        Some(creating) => creating.highlights(scene),
+        None => app.session.selection.as_ref().and_then(|s| scene.find(s)).into_iter().collect(),
+    });
+    render::paint(ui, rect, scene.clone(), app.camera, app.dark, hover, selected);
     if let (Some(scene), Some(hit)) = (&scene, hover) {
         let name = hit_name(app.lang, scene, hit);
         egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), response.id, egui::PopupAnchor::Pointer)
@@ -139,7 +146,10 @@ fn selection(app: &mut App, ui: &mut egui::Ui, scene: Option<&Scene>) {
 fn status(app: &mut App, ui: &mut egui::Ui, scene: Option<&Scene>) {
     let lang = app.lang;
     let Some(document) = &app.session.document else {
-        let hint = lang.t("Ouvrez une pièce : menu Fichier, ou Ctrl+O.", "Open a part: File menu, or Ctrl+O.");
+        let hint = lang.t(
+            "Nouvelle pièce : Ctrl+N. Ouvrir une pièce : Ctrl+O.",
+            "New part: Ctrl+N. Open a part: Ctrl+O.",
+        );
         card(ui, |ui| _ = ui.label(hint));
         return notice(app, ui);
     };
@@ -222,14 +232,36 @@ fn unsaved(app: &mut App, ui: &mut egui::Ui, error: SaveError) {
 
 fn notice(app: &App, ui: &mut egui::Ui) {
     let lang = app.lang;
-    let (color, text) = match app.notice {
+    let format = |f: &Format| match f {
+        Format::Stl => "STL",
+        Format::ThreeMf => "3MF",
+    };
+    let (color, text) = match &app.notice {
         None => return,
-        Some(Notice::Exported) => (None, lang.t("✔ STL enregistré", "✔ STL saved")),
-        Some(Notice::CannotOpen) => {
-            (Some(ERROR), lang.t("Impossible d'ouvrir ce fichier.", "This file cannot be opened."))
+        Some(Notice::Exported(f)) => {
+            (None, format!("✔ {} {}", lang.t("Fichier enregistré :", "File saved:"), format(f)))
         }
-        Some(Notice::CannotExport) => {
-            (Some(ERROR), lang.t("Impossible d'écrire le fichier STL ici.", "The STL file cannot be written here."))
+        Some(Notice::CannotOpen) => {
+            (Some(ERROR), lang.t("Impossible d'ouvrir ce fichier.", "This file cannot be opened.").into())
+        }
+        Some(Notice::CannotCreate) => (
+            Some(ERROR),
+            lang.t("Impossible de créer la pièce dans Documents.", "The part cannot be created in Documents.").into(),
+        ),
+        Some(Notice::CannotExport(f)) => (
+            Some(ERROR),
+            format!("{} {}", lang.t("Impossible d'écrire ici le fichier", "Cannot write here the file"), format(f)),
+        ),
+        Some(Notice::InUse(feature, users)) => {
+            let Some(names) = app.session.names() else { return };
+            let users: Vec<String> = users.iter().map(|u| names.feature(lang, u)).collect();
+            let feature = names.feature(lang, feature);
+            let users = users.join(", ");
+            let text = match lang {
+                Lang::Fr => format!("Impossible de supprimer {feature} : utilisée par {users}."),
+                Lang::En => format!("{feature} cannot be deleted: used by {users}."),
+            };
+            (Some(ERROR), text)
         }
     };
     card(ui, |ui| _ = ui.colored_label(color.unwrap_or(ui.visuals().text_color()), text));

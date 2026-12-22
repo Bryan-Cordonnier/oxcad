@@ -4,6 +4,7 @@ use crate::camera::Camera;
 use crate::words::Names;
 use oxcad_engine::{Build, BuiltSketch, Report};
 use oxcad_model::{EdgeQueryKind, FaceName, FaceRole, Frame, Mesh, Part};
+use std::ops::Range;
 
 pub struct Scene {
     /// Names in words of this very rebuild: the text may have changed since.
@@ -17,6 +18,8 @@ pub struct Scene {
     pub hole_frames: Vec<Option<Frame>>,
     pub sketches: Vec<BuiltSketch>,
     pub report: Report,
+    /// Name and triangles of each body, for the export to 3MF.
+    pub bodies: Vec<(String, Range<usize>)>,
 }
 
 /// Something of this rebuild. The numbers change at the next one: keep a [`Selection`].
@@ -46,6 +49,7 @@ impl Scene {
             hole_frames: build.hole_frames,
             sketches: build.sketches,
             report: build.report,
+            bodies: build.bodies.into_iter().map(|b| (b.name, b.triangles)).collect(),
         }
     }
 
@@ -109,6 +113,12 @@ impl Scene {
             return Some(Hit::Edge(*edge));
         }
         self.first_face(&points, at).map(|(_, face)| Hit::Face(face))
+    }
+
+    /// The face under the cursor, even next to an edge.
+    pub fn pick_face(&self, camera: &Camera, at: [f32; 2]) -> Option<usize> {
+        let points: Vec<_> = self.mesh.positions.iter().map(|p| camera.project(*p)).collect();
+        self.first_face(&points, at).map(|(_, face)| face)
     }
 
     /// Depth and number of the nearest face at a screen position. `points` are the projected vertices.

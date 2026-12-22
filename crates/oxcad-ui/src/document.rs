@@ -112,6 +112,20 @@ impl Document {
         std::mem::replace(&mut self.text, text)
     }
 
+    /// Goes to what somebody else wrote in the file, as one step that can be undone, when nothing is unsaved. A text
+    /// that does not load is left alone: it may be half written.
+    pub fn take_disk_changes(&mut self) -> bool {
+        if !self.is_saved() {
+            return false;
+        }
+        let Ok(text) = fs::read_to_string(&self.path) else { return false };
+        if text == self.saved || self.read(&text).is_err() {
+            return false;
+        }
+        self.saved = text.clone();
+        self.replace(text)
+    }
+
     /// Never overwrites what somebody else wrote, unless `force`.
     pub fn save(&mut self, force: bool) -> Result<(), SaveError> {
         if self.is_saved() && !force {

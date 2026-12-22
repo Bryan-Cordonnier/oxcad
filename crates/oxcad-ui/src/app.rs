@@ -2,30 +2,42 @@
 
 use crate::camera::Camera;
 use crate::creating::Creating;
-use crate::panels::{action_bar, top_bar, tree, viewport};
+use crate::panels::{action_bar, palette, top_bar, tree, viewport};
 use crate::render;
 use crate::{creating, sketching};
 use crate::scene::Hit;
-use crate::session::{Session, Slot, Target, export_stl};
+use crate::session::{Session, Slot, Target, export_3mf, export_stl};
 use crate::sketching::Sketching;
 use crate::words::{Lang, typed_number};
-use egui::{self, Color32, Key, KeyboardShortcut, Modifiers, Panel, Theme, Visuals};
+use egui::{self, Color32, Event, Key, KeyboardShortcut, Modifiers, Panel, Theme, Visuals};
+use std::fs;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
+use std::time::Duration;
 
 /// Last thing worth telling about files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
     CannotOpen,
-    Exported,
-    CannotExport,
+    CannotCreate,
+    Exported(Format),
+    CannotExport(Format),
+    /// A function that others use cannot be deleted: its internal name, then theirs.
+    InUse(String, Vec<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Stl,
+    ThreeMf,
 }
 
 /// What comes back from the threads that show the file windows.
 enum FileAnswer {
     Open(PathBuf),
-    Export(std::io::Result<()>),
+    Export(Format, io::Result<()>),
     Nothing,
 }
 
@@ -52,6 +64,14 @@ pub struct App {
     pub(crate) file_window: bool,
     /// The user was told that closing now loses changes.
     pub(crate) close_warned: bool,
+    /// What was typed in a field and is not a number, until the field is typed in again.
+    pub(crate) rejected: Option<(Slot, String)>,
+    /// The search for a tool, when open.
+    pub(crate) palette: Option<palette::Palette>,
+    /// Where new parts go, in `Oxcad/Sans titre/`.
+    pub documents: PathBuf,
+    /// When the file of the part was last compared with the window, in seconds of the clock of egui.
+    pub disk_checked: f64,
     answers: (Sender<FileAnswer>, Receiver<FileAnswer>),
 }
 
@@ -79,6 +99,10 @@ impl App {
             notice: None,
             file_window: false,
             close_warned: false,
+            rejected: None,
+            palette: None,
+            documents: documents_folder(),
+            disk_checked: 0.,
             answers: channel(),
         }
     }
@@ -88,6 +112,7 @@ impl App {
         Panel::left("tree").default_size(260.).min_size(200.).show(ui, |ui| tree::show(self, ui));
         Panel::right("actions").resizable(false).exact_size(300.).show(ui, |ui| action_bar::show(self, ui));
         egui::CentralPanel::no_frame().show(ui, |ui| viewport::show(self, ui));
+        palette::show(self, ui.ctx());
     }
 
     pub fn open(&mut self, path: &Path) {
@@ -99,10 +124,41 @@ impl App {
         match self.session.open(path) {
             Ok(()) => {
                 (self.sketching, self.creating) = (None, None);
-                (self.notice, self.row, self.refused) = (None, None, None);
+                (self.notice, self.row, self.refused, self.rejected) = (None, None, None, None);
                 (self.camera, self.fit) = (Camera::default(), true);
             }
             Err(_) => self.notice = Some(Notice::CannotOpen),
+        }
+    }
+
+    /// A part without anything in it, in the folder of the parts without a project (decision of 20/12).
+    pub fn new_part(&mut self) {
+        self.commit_typing();
+        if !self.session.is_saved() || self.session.question().is_some() {
+            return;
+        }
+        match create_part(&self.documents.join("Oxcad").join("Sans titre")) {
+            Ok(path) => self.open(&path),
+            Err(_) => self.notice = Some(Notice::CannotCreate),
+        }
+    }
+
+    /// Deletes a function that no other one uses.
+    pub(crate) fn delete(&mut self, feature: &str) {
+        self.commit_typing();
+        if self.sketching.is_some() || self.creating.is_some() || self.session.question().is_some() {
+            return;
+        }
+        let Some(text) = self.session.document.as_ref().map(|d| d.text().to_string()) else { return };
+        let users = oxcad_lang::users(&text, feature);
+        if !users.is_empty() {
+            self.notice = Some(Notice::InUse(feature.to_string(), users));
+            return;
+        }
+        let Ok(text) = oxcad_lang::remove(&text, &[feature]) else { return };
+        self.session.accept();
+        if self.session.apply(text).is_ok() {
+            (self.notice, self.row, self.refused) = (None, None, None);
         }
     }
 
@@ -121,11 +177,14 @@ impl App {
     pub(crate) fn commit_typing(&mut self) {
         let Some((slot, text)) = self.typing.take() else { return };
         // The field shows rounded values: only what the user changed counts.
-        if Some(&text) != self.shown(&slot).as_ref()
-            && let Some(value) = typed_number(&text)
-        {
-            self.notice = None;
-            self.session.enter(slot, value);
+        if Some(&text) != self.shown(&slot).as_ref() {
+            match typed_number(&text) {
+                Some(value) => {
+                    (self.notice, self.rejected) = (None, None);
+                    self.session.enter(slot, value);
+                }
+                None => self.rejected = Some((slot, text)),
+            }
         }
     }
 
@@ -140,6 +199,7 @@ impl App {
         if self.sketching.is_some() || self.creating.is_some() {
             return;
         }
+        self.rejected = None;
         self.session.edit(target);
     }
 
@@ -155,14 +215,29 @@ impl App {
         self.refused = None;
     }
 
+    /// Nothing of a function being set up is in the part: there is nothing of it to undo.
     pub(crate) fn undo(&mut self) {
-        self.commit_typing();
-        self.session.undo();
+        if self.creating.is_none() {
+            self.commit_typing();
+            self.session.undo();
+            self.leave_missing_sketch();
+        }
     }
 
     pub(crate) fn redo(&mut self) {
-        self.commit_typing();
-        self.session.redo();
+        if self.creating.is_none() {
+            self.commit_typing();
+            self.session.redo();
+            self.leave_missing_sketch();
+        }
+    }
+
+    /// The sketch being drawn may be gone after an undo or a change of the file.
+    fn leave_missing_sketch(&mut self) {
+        if self.sketching.as_ref().is_some_and(|s| self.session.feature(&s.sketch).is_none()) {
+            self.sketching = None;
+            self.session.show_until(None);
+        }
     }
 
     pub(crate) fn ask_open(&mut self, ctx: &egui::Context) {
@@ -175,22 +250,30 @@ impl App {
         self.file_thread(ctx, move || dialog.pick_file().map_or(FileAnswer::Nothing, FileAnswer::Open));
     }
 
-    pub(crate) fn ask_export(&mut self, ctx: &egui::Context) {
+    pub(crate) fn ask_export(&mut self, ctx: &egui::Context, format: Format) {
         self.commit_typing();
         let (Some(scene), Some(document)) = (&self.session.scene, &self.session.document) else { return };
         if !self.session.can_export() {
             return;
         }
         let scene = scene.clone();
-        let name = document.path().with_extension("stl");
-        let mut dialog = rfd::FileDialog::new()
-            .set_title(self.lang.t("Exporter en STL", "Export as STL"))
-            .add_filter("STL", &["stl"]);
+        let (kind, extension, title) = match format {
+            Format::Stl => ("STL", "stl", self.lang.t("Exporter en STL", "Export as STL")),
+            Format::ThreeMf => ("3MF", "3mf", self.lang.t("Exporter en 3MF", "Export as 3MF")),
+        };
+        let name = document.path().with_extension(extension);
+        let mut dialog = rfd::FileDialog::new().set_title(title).add_filter(kind, &[extension]);
         if let (Some(folder), Some(file)) = (name.parent(), name.file_name()) {
             dialog = dialog.set_directory(folder).set_file_name(file.to_string_lossy());
         }
         self.file_thread(ctx, move || match dialog.save_file() {
-            Some(path) => FileAnswer::Export(export_stl(&scene, &path)),
+            Some(path) => FileAnswer::Export(
+                format,
+                match format {
+                    Format::Stl => export_stl(&scene, &path),
+                    Format::ThreeMf => export_3mf(&scene, &path),
+                },
+            ),
             None => FileAnswer::Nothing,
         });
     }
@@ -212,8 +295,8 @@ impl App {
             self.file_window = false;
             match answer {
                 FileAnswer::Open(path) => self.open(&path),
-                FileAnswer::Export(Ok(())) => self.notice = Some(Notice::Exported),
-                FileAnswer::Export(Err(_)) => self.notice = Some(Notice::CannotExport),
+                FileAnswer::Export(format, Ok(())) => self.notice = Some(Notice::Exported(format)),
+                FileAnswer::Export(format, Err(_)) => self.notice = Some(Notice::CannotExport(format)),
                 FileAnswer::Nothing => {}
             }
         }
@@ -223,6 +306,26 @@ impl App {
         let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)));
         if pressed(Modifiers::COMMAND, Key::O) && !self.file_window {
             self.ask_open(ctx);
+        }
+        if pressed(Modifiers::COMMAND, Key::N) && !self.file_window {
+            self.new_part();
+        }
+        // The palette takes the keys while it is open.
+        if self.palette.is_some() {
+            return palette::keys(self, ctx);
+        }
+        // The character, whatever key gives it on this keyboard.
+        let slash = !ctx.egui_wants_keyboard_input()
+            && ctx.input_mut(|i| {
+                let typed = |e: &Event| matches!(e, Event::Text(t) if t == "/");
+                let found = i.events.iter().any(typed);
+                i.events.retain(|e| !typed(e));
+                found
+            });
+        if pressed(Modifiers::COMMAND, Key::K) || slash {
+            self.commit_typing();
+            self.palette = Some(palette::Palette::default());
+            return;
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             // In a field, Escape forgets what was typed there.
@@ -241,6 +344,29 @@ impl App {
         }
         if pressed(Modifiers::NONE, Key::F) {
             self.fit = true;
+        }
+        if let Some(Target::Feature(feature)) = self.row.clone()
+            && self.sketching.is_none()
+            && pressed(Modifiers::NONE, Key::Delete)
+        {
+            self.delete(&feature);
+        }
+    }
+
+    /// What the AI access, or anything else, writes in the file is taken, about once per second.
+    fn watch_the_file(&mut self, ctx: &egui::Context) {
+        const EVERY: f64 = 1.;
+        if self.session.document.is_none() {
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_secs_f64(EVERY));
+        let now = ctx.input(|i| i.time);
+        if now - self.disk_checked >= EVERY && self.creating.is_none() && self.typing.is_none() {
+            self.disk_checked = now;
+            if self.session.look_at_the_disk() {
+                self.notice = None;
+                self.leave_missing_sketch();
+            }
         }
     }
 
@@ -262,10 +388,15 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         ctx.set_theme(if self.dark { Theme::Dark } else { Theme::Light });
         self.take_answers();
-        self.session.poll();
+        let volume = |s: &Session| s.scene.as_ref().is_some_and(|s| !s.mesh.triangles.is_empty());
+        let had_volume = volume(&self.session);
+        // The first volume of a new part is shown whole.
+        self.fit |= self.session.poll() && !had_volume && volume(&self.session);
+        self.watch_the_file(&ctx);
         self.check_close(&ctx);
         self.shortcuts(&ctx);
         self.layout(ui);
+        creating::refresh(self);
     }
 }
 
@@ -286,4 +417,34 @@ fn visuals(dark: bool) -> Visuals {
     v.selection.bg_fill = hex(accent);
     v.widgets.noninteractive.bg_stroke.color = hex(line);
     v
+}
+
+/// The folder of documents of the user, as the desktop names it.
+// shortcut: Linux only, ask the system when Oxcad is built for another one.
+fn documents_folder() -> PathBuf {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let config = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
+    let folders = fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();
+    let named = folders.lines().find_map(|l| l.trim().strip_prefix("XDG_DOCUMENTS_DIR="));
+    match named.map(|v| v.trim_matches('"')) {
+        Some(path) if path.starts_with('/') => path.into(),
+        Some(path) => home.join(path.strip_prefix("$HOME/").unwrap_or("Documents")),
+        None => home.join("Documents"),
+    }
+}
+
+/// Writes `Pièce N.part`, never over a file that exists.
+fn create_part(folder: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(folder)?;
+    for n in 1.. {
+        let name = format!("Pièce {n}");
+        let text = oxcad_lang::new_part(&name).map_err(|e| io::Error::other(e.message))?;
+        let path = folder.join(format!("{name}.part"));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => return file.write_all(text.as_bytes()).map(|()| path),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("the numbers never run out")
 }

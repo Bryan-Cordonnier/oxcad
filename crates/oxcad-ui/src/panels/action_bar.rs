@@ -1,9 +1,10 @@
 //! One thing at a time: the tools, or the settings of one function with ✔ and ✖ at the bottom.
 
 use crate::app::{App, ERROR};
+use crate::panels::palette::{self, Command};
 use crate::panels::{creating_bar, sketch_bar};
 use crate::session::{Slot, Target};
-use crate::words::{Lang, Names, dimension, is_from_elsewhere, sketch_state, typed_number};
+use crate::words::{Lang, Names, dimension, is_from_elsewhere, not_a_number, sketch_state, typed_number};
 use egui::{self, Align, Button, ComboBox, Grid, Id, Layout, Panel, ScrollArea, TextEdit};
 use oxcad_model::*;
 
@@ -26,14 +27,31 @@ fn tools(app: &mut App, ui: &mut egui::Ui) {
     ui.heading(lang.t("Outils", "Tools"));
     ui.separator();
     ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
-        if app.session.document.is_none()
-            && ui.add_enabled(!app.file_window, Button::new(lang.t("Ouvrir une pièce…", "Open a part…"))).clicked()
-        {
-            app.ask_open(ui.ctx());
+        if ui.add(Button::new(lang.t("Chercher…", "Search…")).shortcut_text("/")).clicked() {
+            app.palette = Some(palette::Palette::default());
         }
-        let can_export = app.session.can_export() && !app.file_window;
-        if ui.add_enabled(can_export, Button::new(lang.t("Exporter en STL…", "Export as STL…"))).clicked() {
-            app.ask_export(ui.ctx());
+        let mut group = "";
+        for entry in palette::commands(app) {
+            // Parts are opened from the menu once there is one, and parameters from the tree.
+            if matches!(entry.command, Command::Params)
+                || app.session.document.is_some() && matches!(entry.command, Command::NewPart | Command::Open)
+            {
+                continue;
+            }
+            if entry.group != group {
+                group = entry.group;
+                ui.add_space(6.);
+                ui.weak(group);
+            }
+            let button = ui.add_enabled(entry.blocked.is_none(), Button::new(entry.label));
+            let button = button.on_hover_text(entry.hint);
+            let button = match entry.blocked {
+                Some(why) => button.on_disabled_hover_text(why),
+                None => button,
+            };
+            if button.clicked() {
+                palette::run(app, ui.ctx(), entry.command);
+            }
         }
     });
 }
@@ -315,6 +333,7 @@ fn number(app: &mut App, ui: &mut egui::Ui, names: &Names, label: &str, slot: Sl
             let field = ui.add_enabled(app.session.question().is_none(), edit);
             if field.changed() {
                 app.typing = Some((slot.clone(), text));
+                app.rejected = None;
             }
             if field.lost_focus() && app.typing.as_ref().is_some_and(|t| t.0 == slot) {
                 app.commit_typing();
@@ -324,6 +343,10 @@ fn number(app: &mut App, ui: &mut egui::Ui, names: &Names, label: &str, slot: Sl
             field.labelled_by(name.inner.id);
         });
     });
+    let typed = app.typing.iter().chain(&app.rejected).find(|t| t.0 == slot);
+    if let Some((_, typed)) = typed.filter(|t| typed_number(&t.1).is_none()) {
+        ui.colored_label(ERROR, not_a_number(lang, typed));
+    }
     let Some(expr) = app.session.expr(&slot) else { return };
     let calculation = names.calculation(lang, expr);
     let linked = match &expr.kind {

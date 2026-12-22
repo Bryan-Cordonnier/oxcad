@@ -5,9 +5,9 @@ use crate::document::{Document, SaveError, write_atomic};
 use crate::scene::{Scene, Selection};
 use crate::words::{Names, dimension, is_from_elsewhere};
 use crate::worker::{self, Reply, Request};
-use oxcad_engine::SketchReport;
+use oxcad_engine::{Build, BuiltBody, SketchReport};
 use oxcad_model::*;
-use std::io;
+use std::io::{self, Cursor};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
@@ -241,6 +241,25 @@ impl Session {
         self.rebuild();
     }
 
+    /// Takes what somebody else wrote in the file, when nothing is unsaved: one step that can be undone. Says whether
+    /// it did.
+    pub fn look_at_the_disk(&mut self) -> bool {
+        if self.tried.is_some() || self.question().is_some() {
+            return false;
+        }
+        let Some(document) = &mut self.document else { return false };
+        if !document.take_disk_changes() {
+            return false;
+        }
+        // ✖ goes back to their version, not over it.
+        if let Some(editing) = &mut self.editing {
+            editing.before = document.text().to_string();
+        }
+        self.drop_missing_target();
+        self.rebuild();
+        true
+    }
+
     pub fn undo(&mut self) {
         if self.document.as_mut().is_some_and(Document::undo) {
             self.drop_missing_target();
@@ -435,4 +454,26 @@ pub fn export_stl(scene: &Scene, path: &Path) -> io::Result<()> {
     let mut bytes = Vec::new();
     oxcad_engine::write_stl(&scene.mesh, &mut bytes)?;
     write_atomic(path, &bytes)
+}
+
+/// One object per body, with its name.
+pub fn export_3mf(scene: &Scene, path: &Path) -> io::Result<()> {
+    let bodies = scene.bodies.iter().map(|(name, triangles)| BuiltBody {
+        name: name.clone(),
+        triangles: triangles.clone(),
+    });
+    // The writer only reads the bodies, the mesh and the name of the part; the shape cannot leave its thread.
+    let build = Build {
+        shape: None,
+        bodies: bodies.collect(),
+        mesh: scene.mesh.clone(),
+        face_names: Vec::new(),
+        edges: Vec::new(),
+        hole_frames: Vec::new(),
+        sketches: Vec::new(),
+        report: scene.report.clone(),
+    };
+    let mut bytes = Cursor::new(Vec::new());
+    oxcad_engine::write_3mf(&build, &mut bytes)?;
+    write_atomic(path, bytes.get_ref())
 }

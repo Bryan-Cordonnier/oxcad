@@ -25,6 +25,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     rows.extend(part.features.iter().map(|f| (Target::Feature(f.name.clone()), names.feature(lang, &f.name))));
     let mut open = None;
+    let mut delete = None;
+    let busy = app.sketching.is_some() || app.creating.is_some();
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
             for (target, label) in rows {
@@ -35,8 +37,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 // The keyboard has no double-click.
                 if row.double_clicked() || row.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     open = Some(target);
-                } else if row.clicked() {
-                    app.row = Some(target);
+                } else if row.clicked() || row.secondary_clicked() {
+                    app.row = Some(target.clone());
+                }
+                if let Target::Feature(feature) = target {
+                    row.context_menu(|ui| {
+                        if ui.add_enabled(!busy, Button::new(lang.t("Supprimer", "Delete"))).clicked() {
+                            delete = Some(feature);
+                            ui.close();
+                        }
+                    });
                 }
             }
         });
@@ -44,5 +54,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if let Some(target) = open {
         app.row = Some(target.clone());
         app.edit(target);
+    }
+    if let Some(feature) = delete {
+        app.delete(&feature);
     }
 }

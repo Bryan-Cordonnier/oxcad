@@ -18,3 +18,11 @@ pub fn back(app: &mut App) {
     app.session.show_until(None);
     app.sketching = None;
 }
+
+/// For the search palette: the tools of the sketch, in French and English.
+pub fn tools(_app: &App) -> Vec<(&'static str, &'static str)> {
+    Vec::new()
+}
+
+/// Takes the tool at this place of [`tools`].
+pub fn choose(_app: &mut App, _tool: usize) {}

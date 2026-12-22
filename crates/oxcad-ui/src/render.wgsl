@@ -10,7 +10,7 @@ struct Uniforms {
     line: vec4f,
     hover: vec4f,
     selected: vec4f,
-    // Hovered face, selected face, hovered edge, selected edge; -1 for none.
+    // Hovered face, then hovered edge; -1 for none.
     picked: vec4f,
     // Half width of a line in pixels, how far lines come forward in mm.
     lines: vec4f,
@@ -27,10 +27,11 @@ struct Point {
     @builtin(position) position: vec4f,
     @location(0) normal: vec3f,
     @location(1) @interpolate(flat) id: f32,
+    @location(2) @interpolate(flat) chosen: f32,
 };
 
-@vertex fn face_vertex(@location(0) position: vec3f, @location(1) normal: vec3f, @location(2) id: f32) -> Point {
-    return Point(project(position, 0.0), normal, id);
+@vertex fn face_vertex(@location(0) position: vec3f, @location(1) normal: vec3f, @location(2) id: f32, @location(3) chosen: f32) -> Point {
+    return Point(project(position, 0.0), normal, id, chosen);
 }
 
 @fragment fn face_color(p: Point) -> @location(0) vec4f {
@@ -40,7 +41,7 @@ struct Point {
     let shade = 0.35 + 0.65 * max(dot(n, light), 0.0);
     var color = u.part.rgb;
     if p.id == u.picked.x { color = mix(color, u.hover.rgb, 0.45); }
-    if p.id == u.picked.y { color = mix(color, u.selected.rgb, 0.75); }
+    if p.chosen > 0.5 { color = mix(color, u.selected.rgb, 0.75); }
     return vec4f(color * shade, 1.0);
 }
 
@@ -49,7 +50,7 @@ struct LinePoint {
     @location(0) @interpolate(flat) color: vec3f,
 };
 
-@vertex fn line_vertex(@builtin(vertex_index) i: u32, @location(0) a: vec3f, @location(1) b: vec3f, @location(2) id: f32) -> LinePoint {
+@vertex fn line_vertex(@builtin(vertex_index) i: u32, @location(0) a: vec3f, @location(1) b: vec3f, @location(2) id: f32, @location(3) chosen: f32) -> LinePoint {
     var corners = array<vec2f, 6>(vec2f(0, -1), vec2f(1, -1), vec2f(1, 1), vec2f(0, -1), vec2f(1, 1), vec2f(0, 1));
     let corner = corners[i];
     let ends = array<vec4f, 2>(project(a, u.lines.y), project(b, u.lines.y));
@@ -57,8 +58,8 @@ struct LinePoint {
     let length = max(length(along), 0.0001);
     var width = u.lines.x;
     var color = u.line.rgb;
-    if id == u.picked.z { width *= 2.2; color = u.hover.rgb; }
-    if id == u.picked.w { width *= 2.2; color = u.selected.rgb; }
+    if id == u.picked.y { width *= 2.2; color = u.hover.rgb; }
+    if chosen > 0.5 { width *= 2.2; color = u.selected.rgb; }
     let across = vec2f(-along.y, along.x) / length * corner.y;
     // A little longer than the segment, to close the corners.
     let beyond = along / length * (corner.x * 2.0 - 1.0) * 0.5;
