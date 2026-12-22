@@ -8,7 +8,7 @@ pub fn part(blocks: &str) -> String {
 }
 
 /// A rectangle from (x0, y0) to (x1, y1), sides named bottom, right, top, left.
-pub fn rect(name: &str, plane: &str, [x0, y0, x1, y1]: [f64; 4]) -> String {
+pub fn rect<T: std::fmt::Display>(name: &str, plane: &str, [x0, y0, x1, y1]: [T; 4]) -> String {
     format!(
         "sketch {name} {{\n plane: {plane}\n path {{\n start ({x0}, {y0})\n line bottom to ({x1}, {y0})\n \
          line right to ({x1}, {y1})\n line top to ({x0}, {y1})\n line left close\n }}\n}}\n"
