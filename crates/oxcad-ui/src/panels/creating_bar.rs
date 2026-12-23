@@ -4,7 +4,8 @@ use crate::app::{App, ERROR};
 use crate::creating::{self, Creating, Fit, Refusal, SCREWS, Tool};
 use crate::words::{Lang, Names, not_a_number, typed_number};
 use egui::{
-    self, Align, Button, ComboBox, Layout, Panel, ScrollArea, TextEdit, text::CCursorRange, text_edit::TextEditState,
+    self, Align, Button, ComboBox, Key, Layout, Panel, ScrollArea, TextEdit, text::CCursorRange,
+    text_edit::TextEditState,
 };
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
@@ -264,12 +265,22 @@ fn field(ui: &mut egui::Ui, lang: Lang, label: &str, text: &mut String) {
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label("mm");
+            let shown = text.clone();
             let mut edit = TextEdit::singleline(text).desired_width(70.);
             if wrong {
                 edit = edit.text_color(ERROR);
             }
             let field = ui.add(edit);
             select_whole(ui, &field, text);
+            // Escape puts back what was there when the field was entered.
+            if field.gained_focus() {
+                ui.data_mut(|d| d.insert_temp(field.id, shown));
+            } else if field.lost_focus()
+                && ui.input(|i| i.key_pressed(Key::Escape))
+                && let Some(before) = ui.data(|d| d.get_temp(field.id))
+            {
+                *text = before;
+            }
             let name = ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.label(label));
             field.labelled_by(name.inner.id);
         });

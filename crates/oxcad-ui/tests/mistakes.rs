@@ -309,21 +309,87 @@ fn why_a_button_is_grey() {
     assert!(!has(&w, "ne sont pas complets"), "{:?}", w.words());
     drop(w);
 
-    // Closed, but its lines cross.
-    let mut w = open("grey-crossed", EMPTY);
-    w.click("Ligne");
-    for p in [[0., 0.], [40., 30.], [40., 0.], [0., 20.], [0., 0.]] {
-        w.click_sketch(p);
+    // Closed, but its lines cross; the second one in two equal halves.
+    for corner in [20., 30.] {
+        let mut w = open("grey-crossed", EMPTY);
+        w.click("Ligne");
+        for p in [[0., 0.], [40., 30.], [40., 0.], [0., corner], [0., 0.]] {
+            w.click_sketch(p);
+        }
+        w.settle();
+        escape(&mut w, 1);
+        w.capture("hunt-crossed");
+        says(&w, "ne forment pas un contour simple");
+        w.click("✔ Terminer l'esquisse");
+        rest_on(&mut w, "Extrusion");
+        w.capture("hunt-crossed-extrude");
+        assert!(!has(&w, "Dessinez d'abord une esquisse fermée."), "{:?}", w.words());
+        says(&w, "la raison y est écrite");
     }
+}
+
+#[test]
+fn escape_in_a_field_of_a_new_function() {
+    let mut w = Window::new("escape-field", BLOCK);
+    w.click("Trous");
+    w.click_at(MIDDLE);
     w.settle();
+    let holes = |w: &Window| app(w).creating.as_ref().unwrap().holes.clone();
+    let before = holes(&w);
+    assert_eq!(before.len(), 1);
+    for typed in ["12,5", "abc"] {
+        w.type_in("Le long", typed);
+        assert_eq!(holes(&w)[0][0], typed);
+        escape(&mut w, 1);
+        assert_eq!(holes(&w), before);
+    }
     escape(&mut w, 1);
-    w.capture("hunt-crossed");
-    says(&w, "ne forment pas un contour simple");
-    w.click("✔ Terminer l'esquisse");
-    rest_on(&mut w, "Extrusion");
-    w.capture("hunt-crossed-extrude");
-    assert!(!has(&w, "Dessinez d'abord une esquisse fermée."), "{:?}", w.words());
-    says(&w, "la raison y est écrite");
+    assert!(holes(&w).is_empty());
+    w.click("✖ Annuler");
+    w.click("Extrusion");
+    w.type_in("Longueur", "50");
+    escape(&mut w, 1);
+    assert_eq!(app(&w).creating.as_ref().expect("still set up").size, "10");
+    escape(&mut w, 1);
+    assert!(app(&w).creating.is_none());
+}
+
+#[test]
+fn another_part_waits_for_the_new_function() {
+    let mut w = Window::new("unfinished", BLOCK);
+    let documents = std::env::temp_dir().join(format!("oxcad-unfinished-{}", std::process::id()));
+    w.harness.state_mut().documents = documents.clone();
+    let (own, other) = (w.part.clone(), w.part.with_extension("other.part"));
+    fs::write(&other, PLATE).unwrap();
+    w.click("Extrusion");
+    w.harness.key_press_modifiers(egui::Modifiers::COMMAND, Key::N);
+    w.settle();
+    let is_new = documents.exists();
+    let _ = fs::remove_dir_all(&documents);
+    assert!(!is_new && app(&w).creating.is_some());
+    says(&w, "Ajoutez ou annulez d'abord la fonction en cours.");
+    w.harness.state_mut().open(&other);
+    w.settle();
+    assert!(app(&w).creating.is_some());
+    assert_eq!(app(&w).session.document.as_ref().unwrap().path(), own);
+    w.click("✖ Annuler");
+    assert!(!has(&w, "Ajoutez ou annulez"), "{:?}", w.words());
+    w.harness.state_mut().open(&other);
+    w.settle();
+    assert_eq!(text(&w), PLATE);
+    fs::remove_file(other).unwrap();
+}
+
+#[test]
+fn a_used_function_in_the_right_gender() {
+    let bevel = "face(bevel.face(edge_between(base.side(right), base.end)))";
+    let used = FACES.trim_end().strip_suffix('}').unwrap().to_string();
+    let mut w = Window::new("gender", &format!("{used}    sketch on_bevel {{ plane: {bevel} }}\n}}\n"));
+    assert!(app(&w).session.is_up_to_date(), "{:?}", app(&w).session.build_error);
+    w.click("Chanfrein 1");
+    w.harness.key_press(Key::Delete);
+    w.settle();
+    says(&w, "Impossible de supprimer Chanfrein 1 : utilisé par Esquisse 3.");
 }
 
 #[test]
@@ -734,7 +800,8 @@ fn a_line_used_by_an_edge_is_removed() {
     w.capture("hunt-used-line");
     w.check_shown("a part that no longer builds");
     says(&w, "pas fermé");
-    assert!(!has(&w, "dernière pièce valide"), "nothing is shown: {:?}", w.words());
+    says(&w, "La vue montre la dernière pièce valide.");
+    assert!(volume(&w) > 0.);
     for button in ["Extrusion", "Congé", "Exporter en STL…"] {
         rest_on(&mut w, button);
         says(&w, "Corrigez d'abord l'erreur de la pièce.");

@@ -271,10 +271,14 @@ pub fn back(app: &mut App) {
     cancel(app);
 }
 
+/// What must be done before anything else.
+pub const UNFINISHED: (&str, &str) =
+    ("Ajoutez ou annulez d'abord la fonction en cours.", "Add or cancel the current function first.");
+
 /// ✖: the part was never touched.
 pub fn cancel(app: &mut App) {
     app.session.try_text(None);
-    app.creating = None;
+    (app.creating, app.notice) = (None, None);
 }
 
 /// Shows what the settings would give.
@@ -316,7 +320,7 @@ pub fn add(app: &mut App) {
     }
     let (Some(text), Some(creating)) = (candidate(app), app.creating.take()) else { return };
     if app.session.apply(text).is_ok() {
-        app.row = Some(Target::Feature(creating.name));
+        (app.row, app.notice) = (Some(Target::Feature(creating.name)), None);
     }
 }
 

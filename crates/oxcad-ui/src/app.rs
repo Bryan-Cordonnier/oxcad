@@ -25,6 +25,8 @@ pub enum Notice {
     CannotCreate,
     Exported(Format),
     CannotExport(Format),
+    /// A new function is being set up: another part would drop it.
+    Unfinished,
     /// A function that others use cannot be deleted: its internal name, then theirs.
     InUse(String, Vec<String>),
 }
@@ -61,6 +63,8 @@ pub struct App {
     pub(crate) row: Option<Target>,
     /// The number being typed, not yet in the part.
     pub(crate) typing: Option<(Slot, String)>,
+    /// A field of a new function had the keyboard at the last frame: egui takes it away before Escape gets here.
+    in_field: bool,
     pub(crate) notice: Option<Notice>,
     pub(crate) file_window: bool,
     /// The user was told that closing now loses changes.
@@ -97,6 +101,7 @@ impl App {
             refused: None,
             row: None,
             typing: None,
+            in_field: false,
             notice: None,
             file_window: false,
             close_warned: false,
@@ -116,7 +121,20 @@ impl App {
         palette::show(self, ui.ctx());
     }
 
+    /// Another part would drop the function being set up. Says so when there is one.
+    fn is_unfinished(&mut self) -> bool {
+        // Until its plane is chosen, a sketch has nothing to lose.
+        let unfinished = self.creating.as_ref().is_some_and(|c| c.tool != creating::Tool::Sketch);
+        if unfinished {
+            self.notice = Some(Notice::Unfinished);
+        }
+        unfinished
+    }
+
     pub fn open(&mut self, path: &Path) {
+        if self.is_unfinished() {
+            return;
+        }
         self.commit_typing();
         // The warning about the unsaved part stays on the screen, with its two ways out.
         if !self.session.is_saved() || self.session.question().is_some() {
@@ -134,6 +152,9 @@ impl App {
 
     /// A part without anything in it, in the folder of the parts without a project (decision of 20/12).
     pub fn new_part(&mut self) {
+        if self.is_unfinished() {
+            return;
+        }
         self.commit_typing();
         if !self.session.is_saved() || self.session.question().is_some() {
             return;
@@ -246,6 +267,9 @@ impl App {
     }
 
     pub(crate) fn ask_open(&mut self, ctx: &egui::Context) {
+        if self.is_unfinished() {
+            return;
+        }
         let title = self.lang.t("Ouvrir une pièce", "Open a part");
         let filter = self.lang.t("Pièce Oxcad", "Oxcad part");
         let mut dialog = rfd::FileDialog::new().set_title(title).add_filter(filter, &["part"]);
@@ -334,7 +358,7 @@ impl App {
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             // In a field, Escape forgets what was typed there.
-            if self.typing.take().is_none() {
+            if self.typing.take().is_none() && !self.in_field {
                 self.back();
             }
         }
@@ -404,6 +428,7 @@ impl eframe::App for App {
         self.check_close(&ctx);
         self.shortcuts(&ctx);
         self.layout(ui);
+        self.in_field = self.creating.is_some() && ctx.text_edit_focused();
         creating::refresh(self);
     }
 }

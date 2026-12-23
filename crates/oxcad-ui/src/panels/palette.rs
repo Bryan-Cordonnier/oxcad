@@ -55,10 +55,7 @@ pub fn commands(app: &App) -> Vec<Entry> {
     let busy = app.file_window.then_some(busy);
     let blocked = busy.or_else(|| {
         // A tool that needs a volume waits for the same things.
-        let why = creating::blocked(app, Tool::Fillet).unwrap_or((
-            "Ajoutez ou annulez d'abord la fonction en cours.",
-            "Add or cancel the current function first.",
-        ));
+        let why = creating::blocked(app, Tool::Fillet).unwrap_or(creating::UNFINISHED);
         (!app.session.can_export()).then_some(lang.t(why.0, why.1))
     });
     for (format, fr, en, hint) in [

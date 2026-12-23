@@ -9,6 +9,7 @@ use crate::scene::{Hit, Scene, Selection};
 use crate::session::Target;
 use crate::words::{self, Lang};
 use egui::{self, Align, Frame, Layout, PointerButton, Pos2, Sense, UiBuilder};
+use oxcad_model::FeatureKind::{Extrude, Hole, Revolve, Shell, Sketch};
 use oxcad_model::density;
 use std::sync::Arc;
 
@@ -261,8 +262,14 @@ fn notice(app: &App, ui: &mut egui::Ui) {
             Some(ERROR),
             format!("{} {}", lang.t("Impossible d'écrire ici le fichier", "Cannot write here the file"), format(f)),
         ),
+        Some(Notice::Unfinished) => (Some(ERROR), lang.t(creating::UNFINISHED.0, creating::UNFINISHED.1).into()),
         Some(Notice::InUse(feature, users)) => {
             let Some(names) = app.session.names() else { return };
+            let used = match app.session.feature(feature).map(|f| &f.kind) {
+                Some(Sketch(_) | Extrude(_) | Revolve(_) | Shell(_)) => "utilisée",
+                Some(Hole(_)) => "utilisés",
+                _ => "utilisé",
+            };
             let users: Vec<String> = users
                 .iter()
                 .map(|u| match app.session.feature(u) {
@@ -274,7 +281,7 @@ fn notice(app: &App, ui: &mut egui::Ui) {
             let feature = names.feature(lang, feature);
             let users = users.join(", ");
             let text = match lang {
-                Lang::Fr => format!("Impossible de supprimer {feature} : utilisée par {users}."),
+                Lang::Fr => format!("Impossible de supprimer {feature} : {used} par {users}."),
                 Lang::En => format!("{feature} cannot be deleted: used by {users}."),
             };
             (Some(ERROR), text)

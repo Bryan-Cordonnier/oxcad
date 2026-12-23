@@ -277,10 +277,13 @@ fn a_fillet_and_a_chamfer() {
     assert!(says(&w, "c'est trop grand pour ces arêtes : au plus "), "{:?}", w.words());
     w.capture("70-too-large");
     check_words(&mut w);
-    for _ in 0..2 {
+    // The field, the edge, then the tool.
+    for _ in 0..3 {
+        assert!(app(&w).creating.is_some());
         w.harness.key_press(Key::Escape);
         w.settle();
     }
+    assert!(app(&w).creating.is_none());
     assert_eq!(w.text(), BLOCK);
 
     w.click("Congé");
