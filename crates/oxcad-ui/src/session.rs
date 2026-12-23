@@ -66,6 +66,8 @@ pub struct Session {
     pub document: Option<Document>,
     /// The last valid rebuild, kept while the current text does not build.
     pub scene: Option<Arc<Scene>>,
+    /// The same for the whole part: `scene` stops at the sketch being drawn.
+    whole: Option<Arc<Scene>>,
     /// Why the current text does not build.
     pub build_error: Option<Diagnostic>,
     pub save_error: Option<SaveError>,
@@ -103,6 +105,7 @@ impl Session {
         Self {
             document: None,
             scene: None,
+            whole: None,
             build_error: None,
             save_error: None,
             selection: None,
@@ -122,7 +125,7 @@ impl Session {
     pub fn open(&mut self, path: &Path) -> io::Result<()> {
         let document = Document::open(path)?;
         self.document = Some(document);
-        self.scene = None;
+        (self.scene, self.whole) = (None, None);
         self.save_error = None;
         self.selection = None;
         self.editing = None;
@@ -220,11 +223,14 @@ impl Session {
                 Ok(scene) => {
                     // Chosen by name, so it survives; forgotten when it no longer exists.
                     self.selection = self.selection.take().filter(|s| scene.find(s).is_some());
+                    if self.until.is_none() && self.tried.is_none() {
+                        self.whole = Some(scene.clone());
+                    }
                     self.scene = Some(scene);
                     self.build_error = None;
                     changed = true;
                 }
-                Err(error) => self.build_error = Some(error),
+                Err(error) => self.failed(error),
             }
         }
         changed
@@ -245,9 +251,17 @@ impl Session {
                 requests.send(request).expect("the rebuild thread never ends before the window");
             }
             Err(error) => {
-                self.build_error = Some(error.clone());
+                let error = error.clone();
+                self.failed(error);
                 self.done = self.revision;
             }
+        }
+    }
+
+    fn failed(&mut self, error: Diagnostic) {
+        self.build_error = Some(error);
+        if self.until.is_none() && self.tried.is_none() && self.whole.is_some() {
+            self.scene = self.whole.clone();
         }
     }
 
