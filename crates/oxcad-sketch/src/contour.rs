@@ -21,6 +21,13 @@ pub fn regions(sketch: &Sketch<f64>, frame: Frame) -> Result<Vec<Profile>, Diagn
             }
         }
     }
+    // After the crossings: two equal halves that cross also have no area.
+    for contour in &contours {
+        if signed_area(contour).abs() < MIN_LENGTH {
+            let first = curves.iter().find(|c| c.name == contour[0].name).expect("made from the curves");
+            return Err(Diagnostic::new("E0303", "the path encloses no surface", first.span.clone()));
+        }
+    }
     let inside: Vec<Vec<usize>> = (0..contours.len())
         .map(|i| {
             let p = contours[i][0].start;
@@ -136,7 +143,7 @@ fn contours(curves: &[&SketchCurve<f64>], segments: &[Segment]) -> Result<Vec<Ve
     }
     let mut used = vec![false; segments.len()];
     let mut contours = Vec::new();
-    for (first, curve) in curves.iter().enumerate() {
+    for first in 0..segments.len() {
         let mut contour = Vec::new();
         let (mut i, mut side) = (first, 0);
         while !used[i] {
@@ -147,10 +154,6 @@ fn contours(curves: &[&SketchCurve<f64>], segments: &[Segment]) -> Result<Vec<Ve
             }
         }
         if !contour.is_empty() {
-            let area = signed_area(&contour);
-            if area.abs() < MIN_LENGTH {
-                return Err(Diagnostic::new("E0303", "the path encloses no surface", curve.span.clone()));
-            }
             contours.push(contour);
         }
     }

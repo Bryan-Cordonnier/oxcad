@@ -180,6 +180,13 @@ fn curves_without_length_or_surface() {
     d.line(a, b);
     d.line(b, a);
     assert_eq!(fails(&d).0, "E0303");
+    // Two equal halves that cross: no area either, but that is not what is wrong.
+    let mut d = Draw::new();
+    let [a, b, c, e] = [d.at(0., 0.), d.at(4., 3.), d.at(4., 0.), d.at(0., 3.)];
+    for (from, to) in [(a, b), (b, c), (c, e), (e, a)] {
+        d.line(from, to);
+    }
+    assert_eq!(fails(&d).0, "E0305");
     let mut d = Draw::new();
     let (a, o) = (d.at(1., 1.), d.at(2., 1.));
     d.arc(a, a, o, true);
